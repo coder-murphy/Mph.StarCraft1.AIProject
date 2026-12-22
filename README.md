@@ -1,54 +1,144 @@
-# Murphy-s-SC-AI-Project
+# Mph.StarCraft1.AIProject
 
-StarCraft: Brood War 1.16.1 AI project built on **BWAPI 4.4.0**: a data-driven block-plan runtime (`core/`), a schema/block contract + plans, a WPF configurator, and a planned web block editor.
+基于 **BWAPI 4.4.0** 构建的《星际争霸：母巢之战 1.16.1》数据驱动积木式 AI 工程：以一份 JSON 契约作为单一事实源，串联 **C++ 多通道运行时 (`core/`)**、**Web 可视化积木编辑器 (`editor/`)** 与 **WPF 桌面配置器 (`configurator/`)**，支持在不重新编译 DLL 的情况下，于对局中热更新 AI 策略。
 
-License: **MIT + NO CLAUDE License (MITNC-1.0)** — MIT-style permissive terms for everyone except Anthropic, PBC. See [LICENSE](LICENSE).
+> License: **MIT + NO CLAUDE License (MITNC-1.0)** — MIT-style permissive terms for everyone except Anthropic, PBC. See [LICENSE](LICENSE).
 
-## Repository layout
+---
 
-| Path | Contents |
+## 预览（Web 积木编辑器）
+
+### 1. 双树并排编排视图（决策树 + 生产树 + 发育权重）
+
+![双树并排编排视图](docs/images/editor-overview.png)
+
+- **左侧面板**：配置方案元信息（`meta`：文件名、种族、标题、评估周期）与 **7 维发育权重（`profile`）**，支持一键切换 5 套预设（均衡 / 经济扩张 / 科技攀爬 / 人海战术 / 合作助手）。
+- **中间决策树（`decision`）**：自上而下按优先级求值，根据受袭、盟友求援、玩家聊天指令、进攻兵力阈值等条件决定当前模式（`mode`）与持久军事意图（`order`），第一条命中即止。
+- **右侧生产树（`production`）**：按 **5 条独立执行通道**（训练 / 建筑 / 扩张 / 科技 / 采气）并行推进，不会因持续暴兵而饿死建筑或科技升级。
+- **顶部工具栏**：方案切换、新建、`Ctrl+Z`/`Ctrl+Y` 撤销重做、四视图切换、Ajv 实时校验状态徽章、导入/导出、原子保存到仓库以及一键**热更新到游戏客户端**。
+
+### 2. 生产树、权重表达式实时计算与分类积木选择器
+
+![生产树与积木选择器](docs/images/editor-production.png)
+
+- **权重映射实时预览**：任意数值参数均可一键在「固定数值 `#`」与「权重映射 `{weight, min, max}`」之间切换，旁边金色徽章（如 `兵力规模(55): 10 ~ 18 = 14`、`扩张分矿(35): 300 ~ 500 = 370`）按与 C++ 运行时完全一致的四舍五入公式实时算出当前生效值；悬停左侧某个权重滑块还会高亮树中所有引用该权重的积木。
+- **契约驱动积木选择器**：点击 `+ 添加积木` 直接从 `contract/blocks.json` 动态渲染当前树上下文允许的积木，支持中英文关键词搜索与功能说明提示；所有单位/建筑/科技字段自带三族常用 BWAPI 枚举联想补全。
+- **拖拽与嵌套**：支持拖拽或上下箭调整优先级、复制/折叠/删除，以及给任意生产叶子附加可选的 `when` 条件门控。
+
+### 3. 双向 JSON 源码、Ajv 2020-12 校验与实时对局遥测
+
+![JSON 源码与校验遥测](docs/images/editor-json.png)
+
+- **双向源码同步**：切到 `JSON` 视图可直接查看、复制或手改 Plan JSON 并一键同步回积木树。
+- **Ajv draft 2020-12 实时校验**：对照 `contract/plan.schema.json` 实时校验，报错自动标红对应积木节点并在底部抽屉列出 JSON Pointer 路径与中文原因，同时拦截非法方案的热部署。
+- **原子热更与实时遥测**：左下角绑定 StarCraft 客户端目录后，点「热更新到游戏」会按契约先写 `.tmp` 再原子 `rename` 到 `bwapi-data/AI/plans/`，游戏内无需重启即可秒生效；同时定时轮询 `bwapi-data/write/state.json` 与 `plan-errors.log` 展示实时矿气、人口、农民数与当前模式。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    C["contract/<br/>blocks.json · plan.schema.json<br/>(单一事实源)"] --> E["editor/<br/>Vite + React + Ajv<br/>Web 积木编辑器"]
+    C --> R["core/<br/>C++ BWAPI AIModule DLL<br/>5通道运行时 + PlayerState"]
+    E -->|"原子写 (.tmp -> rename)"| P["plans/*.json<br/>bwapi-data/AI/plans/"]
+    P -->|"mtime 热重载"| R
+    R -->|"每 ~12s / 终局转储"| W["bwapi-data/write/<br/>state.json · blackbox.json · murphy.log"]
+    W -->|"实时遥测"| E
+    W -->|"对局监控面板"| G["configurator/<br/>WPF + MaterialDesign<br/>桌面配置与启动器"]
+    G -->|"部署 DLL + 方案 / 启动 Chaoslauncher"| R
+```
+
+### 核心设计亮点
+
+1. **单一事实源契约 (`contract/`)**
+   - `blocks.json` 定义全部 **35 个积木**（20 条件 / 3 决策动作 / 7 生产动作 / 5 控制流）、**7 个发育权重** 与 **5 套预设**；`plan.schema.json` 为 JSON Schema draft 2020-12 强约束；详细语义与迭代日志见 [contract/runtime-contract.md](contract/runtime-contract.md)。
+   - 权重表达式统一公式：`effective = round(min + (max - min) * clamp(profile[weight], 0, 100) / 100)`。
+
+2. **C++ 多通道运行时 (`core/`)**
+   - **5 条独立执行通道**（`ChTrain` / `ChBuild` / `ChExpand` / `ChResearch` / `ChWorker`）：彻底消除「持续造兵饿死造建筑/升科技」问题，每通道独立节流与失败退避。
+   - **只读状态快照 `PlayerState`**：每 `evalEveryFrames`（默认 12 帧 ≈ 0.5s）一次性采样资源、人口、单位普查、科技/升级进度、残楼列表、可见敌情、威胁等级与分矿候选点，所有条件与执行通道共享同一份快照。
+   - **人族建筑学选址与防拥堵**：
+     - 严格占地校验 `isFootprintFree`（地形 + 逐格地面单位占位）+ 建造预留表 `pendingBuilds_`（防多农民抢建）+ 失败格黑名单与需求冷却（防单点卡死）。
+     - 三档渐进间距 + 同类对齐集群（补给站整洁 `2×2` 小块、兵营 `3` 连排、重工/星港带附属位对齐列），跨类保留 2 格大道，强制保护每块矿/气的采矿走廊，并逐 4×4 mini walk tile 避开悬崖死角。
+     - Terran 半途丢失建造者的残楼自动派空闲/采矿 SCV 续建；空闲工人无距离上限自动回矿。
+   - **黑匣子可观测性**：定期及终局写入 `state.json`（含 5 通道状态、残楼、预留、黑名单）与 `blackbox.json`（最近 200 条带时间戳的状态变化与命令流水）。
+
+3. **协作与热重载**
+   - 对局内修改 `bwapi-data/AI/plans/<name>.json` 自动按 `mtime` 热重载；校验失败自动保留旧方案并写 `plan-errors.log`，绝不崩游戏。
+   - 支持聊天指令 `reload`、`plan <name>`，以及中英文玩家协作指令（`进攻` / `防守` / `回来` / `跟我` / `停` / `协防` 或 `attack` / `defend` / `follow` / `hold` / `assist`，60 秒自动过期）。
+
+---
+
+## 仓库结构
+
+| 路径 | 内容 |
 | --- | --- |
-| `core/` | C++ BWAPI `AIModule` DLL (`MurphyAIModule.vcxproj`, `Source/`). Runtime: decision tree + production tree, profile weights, 5 execution channels (train / build / expand / research / worker), read-only `PlayerState` snapshot, strict placement validation, resume-construction, black-box logging. |
-| `contract/` | Single source of truth: `plan.schema.json`, `blocks.json` (block catalog: 35 blocks, 7 weights, presets), `runtime-contract.md` (semantics). |
-| `plans/` | Example plans (`coop_terran.json`). |
-| `configurator/` | WPF + MaterialDesignThemes desktop configurator (`net11.0-windows`): pick the StarCraft client directory, deploy core DLL + plan, launch Chaoslauncher, live status panel from `state.json` / `blackbox.json`. |
-| `tools/` | PowerShell scripts: `build-core.ps1`, `deploy-core.ps1`. |
-| *(local only, gitignored)* | `Runtime/BWAPI/Release_Binary/` (official BWAPI 4.4.0 package), `backup/`, `Versions/`, game assets, build outputs. |
+| `core/` | C++ BWAPI `AIModule` DLL 工程（`MurphyAIModule.vcxproj`、`Source/`）：零依赖 JSON 解析、双树求值、5 通道执行器、建筑学选址、残楼续建、黑匣子日志。 |
+| `contract/` | 单一事实源：`plan.schema.json`、`blocks.json`、`runtime-contract.md`。 |
+| `plans/` | 示例方案（`coop_terran.json` 等，可由编辑器直接读写）。 |
+| `editor/` | Vite + React + TypeScript + Ajv Web 积木编辑器（含本地原子写入与遥测中间件）。 |
+| `configurator/` | WPF + MaterialDesignThemes 5.4 桌面配置器（`net11.0-windows`）：选择客户端目录、部署 DLL 与方案、启动 Chaoslauncher、实时监控面板。 |
+| `tools/` | PowerShell 脚本：`build-core.ps1`、`deploy-core.ps1`、`start-editor.ps1`。 |
+| `docs/images/` | README 展示截图。 |
+| *(仅本地，已 gitignore)* | `Runtime/BWAPI/Release_Binary/`（官方 BWAPI 4.4.0 包）、`backup/`、`Versions/`、游戏资源、构建产物、`configurator/Assets/Background/*`。 |
 
-## Build & deploy — core
+---
 
-Prerequisites:
+## 快速上手
 
-1. Visual Studio 2022 Build Tools (`v143` toolset, C++ x86).
-2. Official **BWAPI 4.4.0 Release_Binary** extracted to `Runtime/BWAPI/Release_Binary/` (provides `include/` headers and the `BWAPILIB` project referenced by the vcxproj).
+### 1. 构建并部署 C++ 核心 (`core/`)
+
+前置环境：
+1. Visual Studio 2022 Build Tools（`v143` 工具集，C++ x86）。
+2. 官方 **BWAPI 4.4.0 Release_Binary** 解压至 `Runtime/BWAPI/Release_Binary/`（提供 `include/` 头文件与 `BWAPILIB` 工程）。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-core.ps1
 powershell -ExecutionPolicy Bypass -File tools\deploy-core.ps1 -ClientDir "C:\Path\To\Your\StarCraft"
 ```
 
-The client directory must be a **StarCraft 1.16.1 + BWAPI** install containing `bwapi-data/` and `Chaoslauncher.exe`. The deploy script copies `core/Release/MurphyAIModule.dll` → `bwapi-data/AI/`, copies `plans/coop_terran.json` → `bwapi-data/AI/plans/`, and points `bwapi.ini` `[ai] ai` at the DLL (backup in `bwapi.ini.bak`).
+客户端目录须为包含 `bwapi-data/` 与 `Chaoslauncher.exe` 的 **StarCraft 1.16.1 + BWAPI** 目录。脚本会复制 `core/Release/MurphyAIModule.dll` → `bwapi-data/AI/`、`plans/coop_terran.json` → `bwapi-data/AI/plans/`，并更新 `bwapi.ini`（原文件备份为 `bwapi.ini.bak`）。
 
-Runtime files written by the module (under `bwapi-data/write/`):
+运行时输出文件（位于 `bwapi-data/write/`）：
+- `murphy.log` — 带时间戳的状态/模式/指令/异常日志
+- `state.json` — 只读状态快照（资源、人口、工人、单位普查、科技升级、残楼、预留、黑名单、5 通道状态、分矿候选、敌情）
+- `blackbox.json` — 最近 200 条状态与命令流水黑匣子
+- `plan-errors.log` — 方案解析错误与未知积木/类型告警
 
-- `murphy.log` — timestamped state/event log (plan load, mode/order changes, exec failures, cancellations, resumes)
-- `state.json` — read-only snapshot (resources, supply, workers, unit census, tech/upgrades, unfinished buildings, pending builds, blocked tiles, channel states, expansion sites, enemies)
-- `blackbox.json` — last 200 timestamped events + command trace
-- `plan-errors.log` — plan parse errors / unknown blocks
+### 2. 启动 Web 积木编辑器 (`editor/`)
 
-In-game chat commands: `reload`, `plan <name>`; player orders: 进攻 / 防守 / 跟我 / 停 / 协防 (or `attack` / `defend` / `follow` / `hold` / `assist`).
+前置环境：Node.js LTS（18+ / 20+ / 22+ / 26+）。
 
-## Configurator (WPF)
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\start-editor.ps1
+```
+
+或在 `editor/` 目录手动运行：
+
+```powershell
+cd editor
+npm install
+npm run dev
+```
+
+浏览器访问 `http://localhost:5173/` 即可编排方案并一键热更新到游戏客户端。
+
+### 3. 构建 WPF 桌面配置器 (`configurator/`)
 
 ```powershell
 dotnet build configurator\MurphyConfigurator.csproj -c Release
 configurator\bin\Release\net11.0-windows\MurphyConfigurator.exe
 ```
 
-- WPF + MaterialDesignThemes 5.4 (`net11.0-windows`, dark theme)
-- UI background uses StarCraft 1 artwork: drop your own local images (`*.png / *.jpg / *.bmp / *.gif`) into `configurator/Assets/Background/`. These are **not committed** (Blizzard artwork stays out of the repo); if the folder is empty the UI falls back to its gradient background.
-- Current features: client-directory picker, deploy core DLL + plan, launch Chaoslauncher, live state / blackbox panel.
+- 采用 WPF + MaterialDesignThemes 5.4（`net11.0-windows`，暗色主题）。
+- 背景插图槽：将你本地的 StarCraft 1 图片（`*.png / *.jpg / *.bmp / *.gif`）放入 `configurator/Assets/Background/` 即可随机展示（受版权保护，不入库；为空时自动使用深色渐变背景）。
 
-## Web block editor (planned)
+---
 
-`editor/` will host a Vite + React block editor (React Flow / Blockly) reading `contract/blocks.json` and `plan.schema.json`, with Ajv validation and import/export of `plans/*.json`. Deployment and live telemetry go through the file channel (`bwapi-data/AI/plans/`, `bwapi-data/write/`).
+## 路线图（Roadmap）
+
+- [x] **Phase 1 — C++ 积木运行时与契约 v1**：35 个积木、5 通道并行执行、`PlayerState` 快照、人族建筑学集群选址、残楼续建、黑匣子与热重载。
+- [x] **Phase 2 — Web 可视化积木编辑器 (`editor/`)**：嵌套积木树、7 维权重滑块与实时算值、Ajv draft 2020-12 校验、本地原子保存与游戏热更、实时遥测。
+- [ ] **Phase 3 — 配置器深度联动与监控升级 (`configurator/`)**：多方案选择/部署、可视化展示 5 通道/残楼/单位普查/黑盒日志流、一键拉起或内嵌积木编辑器。
+- [ ] **Phase 4 — 战术与三族内容扩展**：坡口堵口打法（Wall-In + 兵营起飞开门）、多兵种/机械化/神族/虫族方案库与部队技能微操（如自动打针）。

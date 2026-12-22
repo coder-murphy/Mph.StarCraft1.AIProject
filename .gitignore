@@ -67,7 +67,7 @@ vcpkg_installed/
 Testing/
 .cache/
 
-# ---- Murphy's SC AI Project ----
+# ---- Mph.StarCraft1.AIProject ----
 # Local game client artifacts / official BWAPI package / backups (not part of the repo)
 /Runtime/
 /backup/
@@ -101,6 +101,7 @@ configurator/Assets/Background/*
 editor/node_modules/
 editor/dist/
 editor/public/contract/
+editor/.murphy-editor.json
 *.vcxproj.user
 *.suo
 *.tlog
