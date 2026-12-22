@@ -80,12 +80,27 @@ Testing/
 *.log
 
 # Build outputs & IDE state
-MurphyAIModule/Release/
-MurphyAIModule/Debug/
-MurphyAIModule/Win32/
-MurphyAIModule/x64/
-MurphyAIModule/MurphyAIModule/
+core/Release/
+core/Debug/
+core/Win32/
+core/x64/
+core/MurphyAIModule/
+# leftover local intermediates of the old MurphyAIModule/ layout (pre-core/ move)
+/MurphyAIModule/
 .vs/
+
+# WPF configurator
+configurator/bin/
+configurator/obj/
+configurator/config.json
+# Local StarCraft 1 artwork for the UI background (copyrighted: keep out of the repo)
+configurator/Assets/Background/*
+!configurator/Assets/Background/.gitkeep
+
+# Web block editor (phase 2)
+editor/node_modules/
+editor/dist/
+editor/public/contract/
 *.vcxproj.user
 *.suo
 *.tlog

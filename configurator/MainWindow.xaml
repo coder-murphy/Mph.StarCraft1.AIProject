@@ -1,0 +1,109 @@
+<Window x:Class="MurphyConfigurator.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
+        Title="Murphy · SC AI Configurator"
+        Height="660" Width="1020" MinHeight="580" MinWidth="880"
+        WindowStartupLocation="CenterScreen"
+        Background="#0B0E14"
+        FontFamily="Segoe UI">
+    <Grid ClipToBounds="True">
+        <!-- StarCraft 1 artwork background (local-only file from Assets/Background, not committed) -->
+        <Image x:Name="BackgroundImage" Stretch="UniformToFill" Opacity="0.40"
+               RenderOptions.BitmapScalingMode="HighQuality" />
+        <!-- Readability overlay -->
+        <Rectangle>
+            <Rectangle.Fill>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop Color="#E6000000" Offset="0" />
+                    <GradientStop Color="#99060A12" Offset="0.55" />
+                    <GradientStop Color="#E0000000" Offset="1" />
+                </LinearGradientBrush>
+            </Rectangle.Fill>
+        </Rectangle>
+
+        <Grid Margin="36,26,36,22">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Header -->
+            <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <materialDesign:PackIcon Kind="Robot" Width="36" Height="36" Foreground="#FFB300" VerticalAlignment="Center" />
+                <StackPanel Margin="12,0,0,0">
+                    <TextBlock Text="MURPHY · SC AI CONFIGURATOR" FontSize="24" FontWeight="SemiBold" Foreground="White" />
+                    <TextBlock Text="StarCraft: Brood War 1.16.1 · BWAPI 4.4.0 · Block-plan AI runtime"
+                               Foreground="#9FB3C8" FontSize="12" />
+                </StackPanel>
+            </StackPanel>
+
+            <!-- Cards -->
+            <Grid Grid.Row="1" Margin="0,22,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.1*" />
+                    <ColumnDefinition Width="0.9*" />
+                </Grid.ColumnDefinitions>
+
+                <materialDesign:Card Grid.Column="0" Margin="0,0,10,0" Background="#CC10151F" Padding="20">
+                    <StackPanel>
+                        <TextBlock Text="客户端与部署" FontSize="16" FontWeight="SemiBold" Foreground="#FFD180" />
+                        <TextBlock Margin="0,6,0,12" Foreground="#9FB3C8" TextWrapping="Wrap" FontSize="12"
+                                   Text="选择 StarCraft 1.16.1 + BWAPI 客户端目录。配置器负责部署 bwapi-data/AI 下的模块与方案、检查 bwapi.ini 并启动 Chaoslauncher。" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="ClientDirBox"
+                                     materialDesign:HintAssist.Hint="StarCraft 客户端目录（含 bwapi-data）"
+                                     Style="{StaticResource MaterialDesignOutlinedTextBox}"
+                                     Foreground="White" CaretBrush="White" />
+                            <Button Grid.Column="1" Margin="8,0,0,0"
+                                    Style="{StaticResource MaterialDesignOutlinedButton}"
+                                    Click="BrowseClient_Click" ToolTip="选择目录">
+                                <materialDesign:PackIcon Kind="FolderOpen" />
+                            </Button>
+                        </Grid>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
+                            <Button Style="{StaticResource MaterialDesignRaisedButton}" Click="Deploy_Click"
+                                    ToolTip="复制 MurphyAIModule.dll 与方案到客户端，并确认 bwapi.ini">
+                                <StackPanel Orientation="Horizontal">
+                                    <materialDesign:PackIcon Kind="Upload" VerticalAlignment="Center" />
+                                    <TextBlock Margin="8,0,0,0" Text="部署核心与方案" />
+                                </StackPanel>
+                            </Button>
+                            <Button Margin="12,0,0,0" Style="{StaticResource MaterialDesignOutlinedButton}" Click="Launch_Click"
+                                    ToolTip="启动客户端目录下的 Chaoslauncher.exe">
+                                <StackPanel Orientation="Horizontal">
+                                    <materialDesign:PackIcon Kind="Play" VerticalAlignment="Center" />
+                                    <TextBlock Margin="8,0,0,0" Text="启动 Chaoslauncher" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <TextBlock x:Name="StatusText" Margin="0,16,0,0" Foreground="#A5D6A7" FontSize="12"
+                                   TextWrapping="Wrap" Text="就绪，尚未选择客户端目录。" />
+                    </StackPanel>
+                </materialDesign:Card>
+
+                <materialDesign:Card Grid.Column="1" Margin="10,0,0,0" Background="#CC10151F" Padding="20">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Text="对局现场" FontSize="16" FontWeight="SemiBold" Foreground="#FFD180" />
+                            <TextBlock Margin="0,6,0,12" Foreground="#9FB3C8" TextWrapping="Wrap" FontSize="12"
+                                       Text="读取 bwapi-data/write/state.json 与 blackbox.json（约每 12 秒刷新）。" />
+                            <TextBlock x:Name="StateText" Foreground="#D7E2EE" FontFamily="Consolas" FontSize="12"
+                                       TextWrapping="Wrap" Text="（尚无对局数据）" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </materialDesign:Card>
+            </Grid>
+
+            <TextBlock Grid.Row="2" Foreground="#6B7C93" FontSize="11"
+                       Text="背景插图：将本地 StarCraft 1 插图放入 configurator/Assets/Background/（*.png / *.jpg，不被版本库跟踪）。" />
+        </Grid>
+    </Grid>
+</Window>
