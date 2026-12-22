@@ -727,12 +727,37 @@ void Runtime::sample()
       {
         if (u && u->exists() && u->getID() == pb.workerId) { w = u; break; }
       }
-      if (!w) canceled = true;
-      else if (w->isIdle() && !w->isConstructing()) canceled = true;
-      else if (w->isGatheringMinerals() || w->isGatheringGas() || w->isCarryingMinerals() || w->isCarryingGas())
-        canceled = true;  // worker was pulled back to mining: the build order is gone
-      else if (w->isConstructing()) canceled = true;  // building something else while our site never appeared
-      else if (b.frame - pb.startFrame > 24 * 60) canceled = true;  // 60s timeout
+      const int elapsed = b.frame - pb.startFrame;
+      const int latencyGrace = BWAPI::Broodwar->getLatencyFrames() + 4;
+      const int graceFrames = latencyGrace > 12 ? latencyGrace : 12;
+      if (!w)
+      {
+        canceled = true;
+      }
+      else if (elapsed > 24 * 60)
+      {
+        canceled = true;  // 60s timeout
+      }
+      else if (elapsed > graceFrames)
+      {
+        if (w->isConstructing())
+        {
+          // BWAPI's isConstructing() is true while moving to construct AND while constructing.
+          // Only treat as canceled if the worker switched to another building type or site.
+          const BWAPI::UnitType bt = w->getBuildType();
+          const BWAPI::Unit bu = w->getBuildUnit();
+          if (bt != BWAPI::UnitTypes::None && bt != BWAPI::UnitTypes::Unknown && bt != pb.type)
+            canceled = true;
+          else if (bu && bu->exists() && tileDist(bu->getTilePosition(), pb.tile) > 3.0)
+            canceled = true;
+        }
+        else if (w->isIdle() || w->isGatheringMinerals() || w->isGatheringGas() ||
+                 w->isCarryingMinerals() || w->isCarryingGas())
+        {
+          // Past command latency and no longer constructing: the build order was canceled/dropped.
+          canceled = true;
+        }
+      }
     }
     if (started || canceled)
     {
@@ -1504,6 +1529,7 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
 
   if (t == "ensureSupply")
   {
+    if (bb_.supplyTotal >= 400) return false;  // already at 200/200 supply cap
     const double buffer = n.has("buffer") ? n.get("buffer").asNumber(2.0) : 2.0;
     const BWAPI::UnitType provider = self->getRace().getSupplyProvider();
     if (!provider.isValid() || provider == BWAPI::UnitTypes::Unknown) return false;
@@ -1727,7 +1753,7 @@ void Runtime::parsePlayerOrder(const std::string& text, double now)
 {
   const std::string low = toLowerAscii(text);
   std::string order;
-  if (containsAny(low, kKwAttack) || containsAny(text, kKwAssist)) order = "attack";
+  if (containsAny(low, kKwAttack) || containsAny(low, kKwAssist)) order = "attack";
   else if (containsAny(low, kKwDefend)) order = "defend";
   else if (containsAny(low, kKwFollow)) order = "follow";
   else if (containsAny(low, kKwHold)) order = "hold";

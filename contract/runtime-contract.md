@@ -285,9 +285,11 @@ exec.tick():
 
 ---
 
-## 8. 实现状态（2026-12-20，契约 v1 首版）
+## 8. 实现状态（契约 v1，持续演进）
 
-工程：`MurphyAIModule/MurphyAIModule.vcxproj`（v143，Win32，Debug/Release；`ProjectReference` → `Runtime/BWAPI/Release_Binary/BWAPILIB/BWAPILIB.vcxproj`）
+工程：`core/MurphyAIModule.vcxproj`（原 `MurphyAIModule/`，2026-12-22 重构迁移至 `core/`；v143，Win32，Debug/Release；`ProjectReference` → `Runtime/BWAPI/Release_Binary/BWAPILIB/BWAPILIB.vcxproj`）
+
+> 注：上文 §3 伪代码为契约 v1 初版单 DEMAND 概念模型；实际实现已自第七、八轮演进为 **5 通道独立并行（`DemandSet`: train / build / expand / research / worker）+ `PlayerState` 只读快照**，契约 JSON Schema 与积木语义完全兼容。
 
 | 文件 | 职责 |
 |---|---|
@@ -384,17 +386,39 @@ exec.tick():
   - 写出时机：每 24 次评估（≈12s）先写 `state.json` 再写 `blackbox.json`；`onEnd` 时强制再写一次（终局/崩溃前的最后现场）。
   - `Executor::tick` 每帧把 `hasDemand_/demand_.label/nextActionFrame_` 镜像到 `Runtime::channelDebug[ch]` 供快照读取。
   - 已部署：`bwapi-data/AI/MurphyAIModule.dll` 459,264 B（22:03:44，sha `D0736351…`）。
+- 实机前代码审计修复（2026-12-22 第十三轮）：
+  - **关键修复（`sample()` 建造预留误取消）**：第十一轮在 `pendingBuilds_` 对账时加入的 `else if (w->isConstructing()) canceled = true;` 存在严重回归——BWAPI 中 `Unit::isConstructing()` 在农民**走往工地途中**（`Orders::PlaceBuilding`）即返回 `true`，且命令下发后存在数帧延迟期间 `isGatheringMinerals()` 仍为 `true`，会导致几乎每次刚派出的建造都在下一轮 `tickPlan()` 被误判取消并拉黑格子 10 秒。现改为：增加延迟宽限期 `max(12, getLatencyFrames() + 4)`；宽限期后若 `w->isConstructing()`，仅在 `getBuildType()` 变为其他建筑类型或 `getBuildUnit()` 距离预留格 >3 格时才判取消；否则若不再 `isConstructing()` 且变回 `idle`/采矿/采气则判取消。
+  - `ensureSupply` 满人口保护：`bb_.supplyTotal >= 400`（游戏内 200 人口上限）时直接返回 `false`，避免满人口后仍不断造补给站。
+  - 聊天指令大小写一致：`parsePlayerOrder` 中 `kKwAssist` 改用小写化后的 `low` 匹配（`Help`/`ASSIST` 大小写不敏感，GBK 中文不受影响）。
+- 防拥堵与防悬崖死角选址重构（2026-12-22 第十四轮，实机截图反馈：建筑过密、农民被堵、悬崖边缘死角堵兵）：
+  - 根因：旧 `findNearBaseTile` 以 `db + 0.45×dm` 主动把建筑拉向矿脉（甚至钻到矿脉背后）、仅排除主基地到矿簇质心的单条细线、建筑之间无间距约束（0 格贴边）、不检查周边可行走性与高地落差，导致建筑紧贴基地/矿脉/彼此/悬崖边缘形成死角。
+  - 修复（`core/Source/Executor.cpp` `findNearBaseTile`）：
+    - **三档渐进间距**（搜索半径 `R=18`）：Tier 0 宽松（建筑/主基地/悬崖缓冲均 2 格，同高地）→ Tier 1 紧凑（均 1 格，同高地）→ Tier 2 溢出（均 1 格，允许跨高地但仍须平坦可达）。绝不出现 0 格贴边或对角贴角；带附属建筑槽位（`canBuildAddon()`）的结构右侧额外预留 2 格。
+    - **全矿脉/气矿采矿走廊保护**：对主基地附近每块晶体矿与气矿均强制至少 2 格净空，并保护「主基地中心 → 每块矿/气」走廊不被遮挡；评分改为优先主基地远离矿脉的开阔侧，严厉惩罚钻到矿脉背后建楼。
+    - **防悬崖死角 + 可达性校验**：新增 `isTileFullyWalkable`（逐 4×4 mini walk tile 校验）+ `getGroundHeight()/2` 同海拔校验，要求建筑四周完整缓冲环全部平坦可行走（天然避开悬崖边与狭窄死角），最终再经 `Broodwar->hasPath` 确认与主基地连通。
+  - **建完后农民发呆修复（`Executor.cpp` `manageWorkers`）**：旧版 `getClosestUnit(IsMineralField, 384)` 半径只有 12 格，建筑拉到主基地开阔侧后建完的 SCV 距矿脉常超过 12 格而永远闲置；且旧版 `if (isCarryingGas()) continue` 会跳过背着瓦斯的空闲农民。现改为：不限 384px 半径，空闲农民若背矿/背气先 `returnCargo()`，否则优先派往距自己最近己方基地周边（≤12 格）的可达矿脉（`u->hasPath(m)`），无则回退全图最近可达矿脉或回到主基地。
+- 人族建筑学分区集群（2026-12-23 第十五轮）：
+  - **同类紧凑集群 + 跨区分道**：在保留防堵矿、防悬崖死角、跨类建筑 2 格大道的基础上，新增同类对齐集群：
+    - 人口建筑（Supply Depot / Pylon）：允许正交贴边对齐形成整洁小块（上限 4 座，如 2×2 方块），块外四周仍留 2 格大道，满块后隔路另起新块；
+    - 无附属产兵建筑（Barracks / Gateway）：允许正交贴边对齐成排/成列（上限 3 座），排外留 2 格大道；
+    - 带附属产兵建筑（Factory / Starport）：右侧预留 2 格附属位，鼓励同列垂直对齐（留 1 格通道确保坦克不卡）。
+  - 堵口打法（Wall-In）待作为后续显式战术选址模式单独设计（需配合坡口检测 + 像素缝隙 + 兵营起飞开门，避免把己方陆军关在主矿内）。
 - 聊天：`onSendText` 里 `reload`、`plan <name>` 为命令；其余文本与 `onReceiveText`（来自自己或盟友）解析为 `playerOrder`（60 秒过期）——ASCII 关键词 `attack/go`、`defend/come back`、`follow`、`hold/stop`、`assist/help`，以及 GBK 编码的中文关键词（进攻/回来/防守/跟我/停/协防）。
 - 日志：`bwapi-data/write/murphy.log`（plan loaded、mode/order 变更、playerOrder、game end、player left）；`bwapi-data/write/plan-errors.log`（缺失/解析失败/未知积木，按 key 去重）。
 - 部署：`bwapi-data/AI/MurphyAIModule.dll`；方案 `bwapi-data/AI/plans/coop_terran.json`（来自 `plans/coop_terran.json`）；`bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/MurphyAIModule.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。
 
-构建命令（BuildTools 2022，Release|Win32）：
+构建与部署命令（BuildTools 2022，Release|Win32）：
 
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-core.ps1
+powershell -ExecutionPolicy Bypass -File tools\deploy-core.ps1 -ClientDir "<StarCraft客户端目录>"
 ```
-"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe" ^
-  "MurphyAIModule\MurphyAIModule.vcxproj" /p:Configuration=Release /p:Platform=Win32 /m /v:minimal
-```
 
-产物：`MurphyAIModule\Release\MurphyAIModule.dll`（导出 `gameInit` / `newAIModule`；依赖 KERNEL32 + `MSVCP140.dll` / `VCRUNTIME140.dll` / UCRT，运行库本机已具备）。
+产物：`core\Release\MurphyAIModule.dll`（导出 `gameInit` / `newAIModule`；依赖 KERNEL32 + `MSVCP140.dll` / `VCRUNTIME140.dll` / UCRT，运行库本机已具备）。
 
-待游戏内验证（本版本只编译，未启动游戏）：Terran 流程（SCV/Marine/Barracks/Academy/Stim_Packs/分矿/采气）、Attack/Defend 指令的实际效果、`murphy.log` 写出。
+待游戏内实测验证项（P0）：
+1. 建造与选址：建筑贴近基地/矿周边且不堵采矿走廊；不再出现 `Unit_Busy` 或刚派工即误判取消；`pendingBuilds_` 正常收敛。
+2. 残楼续建：手动拉走或模拟打断 SCV 后，未完成建筑能由空闲/采矿 SCV 自动续建，不卡人口/不卡科技。
+3. 科技与经济流程：SCV / Marine / 3 Barracks / Refinery + 采气 / Academy + `Stim_Packs` / Engineering Bay + `Terran_Infantry_Weapons` / 分矿扩张全链路跑通。
+4. 军事与协作：`attack`（含无敌情扫图不振荡）、`defend`、`assist` 与聊天指令（`reload`、`plan <name>`、中文/英文玩家指令）。
+5. 黑匣子观测：对局中每 ~12s 及终局正常产出 `state.json` / `blackbox.json` / `murphy.log`，`plan-errors.log` 无异常报错，且 WPF `configurator/` 可正常读取展示。
