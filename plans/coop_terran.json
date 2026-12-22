@@ -1,0 +1,173 @@
+{
+  "$schema": "../contract/plan.schema.json",
+  "meta": {
+    "name": "coop_terran",
+    "title": "人族合作助手（示例）",
+    "description": "玩家 + AI 并肩：受袭防守 / 协防玩家 / 响应玩家指令 / 按进攻性阈值主动推进 / 否则发育",
+    "version": 1,
+    "race": "Terran",
+    "evalEveryFrames": 12
+  },
+  "profile": {
+    "economy": 70,
+    "expansion": 35,
+    "tech": 45,
+    "army": 55,
+    "aggression": 25,
+    "defense": 55,
+    "support": 85
+  },
+  "decision": {
+    "type": "priority",
+    "children": [
+      {
+        "type": "if",
+        "cond": { "type": "baseUnderAttack", "who": "self", "withinSeconds": 5 },
+        "then": [
+          { "type": "setMode", "mode": "defend" },
+          { "type": "order", "kind": "defend", "target": "selfBase" }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "baseUnderAttack", "who": "ally", "withinSeconds": 5 },
+        "then": [
+          { "type": "setMode", "mode": "assist" },
+          { "type": "order", "kind": "defend", "target": "allyBase" }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "playerOrderIs", "value": "attack" },
+        "then": [
+          { "type": "setMode", "mode": "attack" },
+          { "type": "order", "kind": "assist", "target": "player" }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "playerOrderIs", "value": "defend" },
+        "then": [
+          { "type": "setMode", "mode": "assist" },
+          { "type": "order", "kind": "defend", "target": "allyBase" }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": {
+          "type": "all",
+          "conds": [
+            { "type": "gameSecondsAtLeast", "value": 180 },
+            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 8, "max": 24 } }
+          ]
+        },
+        "then": [
+          { "type": "setMode", "mode": "attack" },
+          {
+            "type": "order",
+            "kind": "attack",
+            "target": "enemyBase",
+            "minArmySupply": { "weight": "aggression", "min": 8, "max": 24 }
+          }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "always" },
+        "then": [
+          { "type": "setMode", "mode": "develop" },
+          { "type": "order", "kind": "none" }
+        ]
+      }
+    ]
+  },
+  "production": {
+    "type": "priority",
+    "children": [
+      {
+        "type": "if",
+        "cond": { "type": "supplyLeftAtMost", "value": 1 },
+        "then": [
+          { "type": "ensureSupply", "buffer": 2 }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "modeIs", "mode": "defend" },
+        "then": [
+          {
+            "type": "priority",
+            "children": [
+              { "type": "ensureGas", "refineries": 1 },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Marine",
+                "count": { "weight": "defense", "min": 6, "max": 16 }
+              },
+              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 2 }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": {
+          "type": "any",
+          "conds": [
+            { "type": "modeIs", "mode": "attack" },
+            { "type": "modeIs", "mode": "assist" }
+          ]
+        },
+        "then": [
+          {
+            "type": "priority",
+            "children": [
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Marine",
+                "count": { "weight": "army", "min": 16, "max": 28 }
+              },
+              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 3 }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "if",
+        "cond": { "type": "always" },
+        "then": [
+          {
+            "type": "priority",
+            "children": [
+              {
+                "type": "trainWorker",
+                "target": { "weight": "economy", "min": 12, "max": 18 }
+              },
+              { "type": "ensureSupply", "buffer": 2 },
+              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 1 },
+              {
+                "type": "ensureGas",
+                "refineries": { "weight": "tech", "min": 0, "max": 2 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Marine",
+                "count": { "weight": "army", "min": 10, "max": 18 }
+              },
+              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 2 },
+              { "type": "buildBuilding", "building": "Terran_Academy", "count": 1 },
+              { "type": "research", "tech": "Stim_Packs" },
+              { "type": "buildBuilding", "building": "Terran_Engineering_Bay", "count": 1 },
+              { "type": "research", "tech": "Terran_Infantry_Weapons" },
+              {
+                "type": "expand",
+                "targetCount": 2,
+                "minMinerals": { "weight": "expansion", "min": 300, "max": 500 }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

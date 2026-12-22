@@ -1,0 +1,299 @@
+#pragma once
+
+#include <BWAPI.h>
+
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "Json.h"
+
+namespace murphy
+{
+class Executor;
+
+// Development weights (0..100) read from plan.profile.
+struct Profile
+{
+  enum { DimCount = 7 };
+  double w[DimCount];
+
+  Profile();
+  double get(const std::string& id) const;
+};
+
+// Persistent military intent written by the decision tree.
+struct Order
+{
+  std::string kind;
+  std::string target;
+  double minArmySupply;
+  double issuedAt;
+
+  Order() : kind("none"), minArmySupply(0.0), issuedAt(0.0) {}
+};
+
+enum class DemandKind { None, BuildStructure, TrainUnit, AssignGas, Research };
+enum class BuildPlacement { NearBase, Geyser, Expansion };
+
+// A production demand produced by a production-tree leaf and executed by Executor.
+struct Demand
+{
+  DemandKind kind;
+  BWAPI::UnitType unit;
+  BWAPI::TechType tech;
+  BWAPI::UpgradeType upgrade;
+  BuildPlacement placement;
+  double a;             // extra numeric argument (workers per refinery for AssignGas)
+  double minMinerals;   // used for expand
+  std::string label;
+
+  Demand()
+    : kind(DemandKind::None), unit(BWAPI::UnitTypes::None), tech(BWAPI::TechTypes::None),
+      upgrade(BWAPI::UpgradeTypes::None), placement(BuildPlacement::NearBase), a(0.0), minMinerals(0.0)
+  {
+  }
+};
+
+// Independent execution channels: each channel carries its own in-flight demand and retry
+// timer, so a slow demand in one channel (e.g. training marines continuously) never blocks
+// demands of another channel (e.g. constructing the next building with another SCV).
+enum DemandChannel
+{
+  ChTrain = 0,     // TrainUnit
+  ChBuild = 1,     // BuildStructure (near base / geyser)
+  ChExpand = 2,    // BuildStructure (expansion)
+  ChResearch = 3,  // Research
+  ChWorker = 4,    // AssignGas
+  ChCount = 5
+};
+
+struct DemandSet
+{
+  bool filled[ChCount];
+  Demand slots[ChCount];
+  DemandSet()
+  {
+    for (int i = 0; i < ChCount; ++i) filled[i] = false;
+  }
+};
+
+struct PlayerState
+{
+  int frame;
+  double seconds;
+
+  int minerals;
+  int gas;
+  int supplyUsed;
+  int supplyTotal;
+  int supplyLeft;
+  int workers;
+  double armySupply;
+  double enemyArmySupplyVisible;
+  int threatLevel;
+
+  double lastDamagedSelf;
+  double lastDamagedAlly;
+  double lastDamagedAny;
+
+  bool allyExists;
+  BWAPI::TilePosition selfBase;
+  BWAPI::TilePosition allyBase;
+  BWAPI::TilePosition enemyBase;
+  BWAPI::Position allyPos;
+  bool allyPosValid;
+
+  std::string mode;
+  Order order;
+  std::map<std::string, Json> vars;
+
+  std::string playerOrder;
+  double playerOrderAt;
+
+  // ---- read-only snapshot additions (sampled once per tickPlan, shared by all channels) ----
+  int mineralWorkers;
+  int gasWorkers;
+  int idleWorkers;
+  std::map<int, int> allCount;   // UnitType id -> owned count (completed + incomplete + production queue / eggs)
+  std::map<int, int> doneCount;  // UnitType id -> completed count only
+  std::set<int> techDone;        // completed TechType ids
+  std::set<int> upgradeDone;     // UpgradeType ids with level > 0
+  std::set<int> researchingTechs;
+  std::set<int> upgradingUpgrades;
+  std::vector<BWAPI::Unit> combatUnits;         // completed own combat units
+  std::vector<BWAPI::Unit> unfinishedBuildings; // own incomplete buildings (resume if stalled)
+  BWAPI::Position armyCenter;
+  bool armyCenterValid;
+  std::vector<BWAPI::Position> visibleEnemyPos; // visible enemy units & buildings
+
+  // static map data (sampled once per game)
+  std::vector<BWAPI::TilePosition> allStartLocations;
+  struct MineralSpot
+  {
+    BWAPI::TilePosition tile;
+    BWAPI::Position pos;
+  };
+  std::vector<MineralSpot> mineralSpots;
+
+  // expansion candidates (validated free sites, nearest to our main base first)
+  struct ExpansionSite
+  {
+    BWAPI::TilePosition tile;
+    BWAPI::Position pos;
+    int mineralsNear;
+    int gasNear;
+    double distFromMain;
+  };
+  std::vector<ExpansionSite> expansionSites;
+
+  int countAll(BWAPI::UnitType t) const
+  {
+    const std::map<int, int>::const_iterator it = allCount.find(t.getID());
+    return it == allCount.end() ? 0 : it->second;
+  }
+  int countDone(BWAPI::UnitType t) const
+  {
+    const std::map<int, int>::const_iterator it = doneCount.find(t.getID());
+    return it == doneCount.end() ? 0 : it->second;
+  }
+  bool hasTech(BWAPI::TechType t) const { return techDone.find(t.getID()) != techDone.end(); }
+  bool isResearchingTech(BWAPI::TechType t) const { return researchingTechs.find(t.getID()) != researchingTechs.end(); }
+  bool hasUpgrade(BWAPI::UpgradeType u) const { return upgradeDone.find(u.getID()) != upgradeDone.end(); }
+  bool isUpgradingUpgrade(BWAPI::UpgradeType u) const { return upgradingUpgrades.find(u.getID()) != upgradingUpgrades.end(); }
+
+  PlayerState();
+};
+
+// Block runtime: owns plan, blackboard, decision/production evaluators and executor.
+class Runtime
+{
+public:
+  Runtime();
+  ~Runtime();
+
+  // AIModule callbacks forwarded here.
+  void onStart();
+  void onFrame();
+  void onEnd(bool isWinner);
+  void onSendText(const std::string& text);
+  void onReceiveText(BWAPI::Player player, const std::string& text);
+  void onPlayerLeft(BWAPI::Player player);
+
+  // Accessors used by Executor.
+  PlayerState& bb() { return bb_; }
+  const PlayerState& bb() const { return bb_; }
+  void logLine(const std::string& msg);
+  void logOnce(const std::string& key, const std::string& msg);
+  int countOwn(BWAPI::UnitType type, bool includePending);
+  bool prereqsMet(BWAPI::UnitType type);
+
+  // Strict placement check for a building footprint: map bounds, buildable terrain, canBuildHere
+  // (resources / creep / existing buildings), AND no ground unit standing on any footprint tile.
+  // For refineries the vespene geyser itself is allowed on the footprint.
+  bool isFootprintFree(const BWAPI::TilePosition& tile, BWAPI::UnitType type, bool isRefinery) const;
+
+  // Expansion site cache (state.expansionSites is recomputed only when invalidated and at
+  // most once every ~7 seconds, so a missing expansion site never stalls the frame loop).
+  void invalidateExpansionSites(int frame);
+  int expandCacheFrame_;
+  bool expandCacheValid_;
+
+  // Attack sweep state shared with Executor (persists the current sweep destination so the
+  // army does not oscillate between the base target and a sweep point).
+  BWAPI::Position attackSweep_;
+  bool attackSweepValid_;
+  bool attackSearching_;
+  std::vector<BWAPI::Position> attackVisited_;
+
+  // Anti-contention: workers already dispatched to construct something. The structure does not
+  // exist until the SCV/Probe arrives, so without this reservation every evaluation would send
+  // yet another worker to the same site. countOwn(includePending=true) counts these entries;
+  // entries are reconciled in sample() once the building appears or the order is canceled.
+  struct PendingBuild
+  {
+    BWAPI::UnitType type;
+    BWAPI::TilePosition tile;
+    int workerId;
+    int startFrame;
+    std::string label;
+  };
+  std::vector<PendingBuild> pendingBuilds_;
+
+  // Build-failure memory: a tile that just failed (occupied / unbuildable) is skipped for a
+  // while, and a build demand that could not be placed is cooled down briefly so it does not
+  // starve the other build items queued behind it in the same channel.
+  // ---- black-box debugging support ----
+  // Event ring buffer (murphy.log lines + command trace) is dumped to
+  // bwapi-data/write/blackbox.json every state export and on game end; per-channel executor
+  // state is mirrored here by Executor::tick so the snapshot shows in-flight demands/retries.
+  struct ChannelDebug
+  {
+    bool active;
+    std::string label;
+    int nextFrame;
+    ChannelDebug() : active(false), nextFrame(0) {}
+  };
+  ChannelDebug channelDebug[ChCount];
+  void recordEvent(const std::string& msg);
+
+  struct BlockedTile
+  {
+    BWAPI::TilePosition tile;
+    int untilFrame;
+  };
+  std::vector<BlockedTile> blockedTiles_;
+  std::map<std::string, int> buildLabelCooldown_;
+  void blockBuildAttempt(const std::string& label, const BWAPI::TilePosition& tile, int frame);
+  bool isTileBlocked(const BWAPI::TilePosition& tile) const;
+  bool isBuildLabelCoolingDown(const std::string& label) const;
+
+private:
+  // plan
+  bool reloadPlanIfChanged();
+  bool loadPlanFile();
+  void tickPlan();
+  void sample();
+  void refreshExpansionSites();
+  void exportStateSnapshot();
+  void exportBlackBox();
+  void resetRuntime();
+
+  // evaluators
+  double evalExpr(const Json& e, double def) const;
+  bool evalCond(const Json& node);
+  bool runDecision(const Json& node, const std::string& path);
+  bool runDecisionList(const Json& list, const std::string& path);
+  bool evalProdList(const Json& list, const std::string& path, DemandSet& out);
+  bool evalProd(const Json& node, const std::string& path, DemandSet& out);
+  bool evalLeaf(const Json& node, Demand& out);
+
+  // helpers
+  BWAPI::UnitType resolveUnitTypeSafe(const std::string& name) const;
+  bool canBuildStructure(BWAPI::UnitType type);
+  bool hasProducerFor(BWAPI::UnitType type);
+  void warnOnce(const std::string& key, const std::string& msg);
+  void handleChatCommand(const std::string& text);
+  void parsePlayerOrder(const std::string& text, double now);
+
+  // state
+  Json plan_;
+  bool planValid_;
+  std::string planPath_;
+  unsigned long long planMtime_;
+  bool planMissingLogged_;
+  Profile profile_;
+  int evalEvery_;
+  PlayerState bb_;
+  Executor* exec_;
+  std::set<std::string> warned_;
+  std::map<std::string, double> nodeLastRun_;
+  std::map<int, int> lastHp_;
+  std::set<std::string> onceLogged_;
+  std::string lastDemandLog_;
+  bool firstTickLogged_;
+  int snapshotCounter_;
+  std::vector<std::string> eventRing_;
+};
+}  // namespace murphy

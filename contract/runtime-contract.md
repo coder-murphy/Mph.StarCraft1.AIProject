@@ -1,0 +1,400 @@
+# Murphy AI Runtime 契约 v1
+
+第一阶段约定（2026-12-20）。Runtime 尚未实现；本契约是 **C++ 积木运行时** 与 **Web 积木编辑器** 的共同接口。
+
+| 文件 | 作用 |
+|---|---|
+| `contract/plan.schema.json` | 一套方案的 JSON Schema（draft 2020-12） |
+| `contract/blocks.json` | 积木目录：权重/预设/模式/首批 35 个积木，GUI 据此渲染 |
+| `plans/coop_terran.json` | 示例方案（人族合作助手） |
+| `contract/runtime-contract.md` | 本文件：语义 + 评估循环伪代码 |
+
+部署时：方案放在客户端根目录 `bwapi-data/AI/plans/<name>.json`，运行时默认加载 `coop_terran.json`（可在 `meta` 或聊天指令里改）。
+
+---
+
+## 1. 概念模型
+
+| 概念 | 说明 |
+|---|---|
+| **Profile 发育权重** | 7 个 0–100 的维度：`economy / expansion / tech / army / aggression / defense / support`。不直接下命令，只通过 `expr` 影响阈值/目标/门槛。 |
+| **Mode 模式** | 字符串：`develop / defend / assist / attack / retreat`。由决策树 `setMode` 写入，生产树用 `modeIs` 门控。 |
+| **Order 军事意图** | 持久意图 `{kind, target, minArmySupply}`，由决策树 `order` 写入，Executor 每个 tick 按它指挥部队；`kind=none` 清除。 |
+| **Demand 生产需求** | 生产树叶子返回的行动请求（如"训练一个陆战队员"），Executor 负责落地。 |
+| **Blackboard 黑板** | 单次 `tickPlan` 采样出来的只读状态 + 运行时可写字段（mode、order、vars、playerOrder）。条件积木只能读黑板。 |
+| **Tick 节奏** | `onFrame` 每帧执行 Executor；每 `evalEveryFrames` 帧（默认 12，约 0.5s）执行一次 `tickPlan`（先决策树，再生产树）。 |
+
+### 数值表达式 `expr`
+
+- 数字字面量：原样使用。
+- 权重表达式：`{"weight":"aggression","min":20,"max":50}`
+  ```
+  effective = round( min + (max - min) * clamp(profile[weight], 0, 100) / 100 )
+  ```
+  四舍五入，`.5` 进位。例：aggression=25、min=20、max=50 → 20 + 30×0.25 = 27.5 → **28**。
+
+---
+
+## 2. 黑板（初始 key 约定）
+
+| key | 类型 | 含义 |
+|---|---|---|
+| `frame` / `seconds` | int / double | 游戏帧号 / 开局经过秒数（`getFrameCount()/24`） |
+| `minerals` / `gas` | int | 当前晶体矿 / 高能瓦斯 |
+| `supply_used` / `supply_max` / `supply_left` | int | 已用人口 / 人口上限 / 余量 |
+| `workers` | int | 己方农民数量（含生产队列） |
+| `army_supply` | double | 己方战斗单位人口总和（非农民、非建筑） |
+| `own_count[unit]` | int | 己方某单位数量（含生产/建造中，可带 `includePending=false`） |
+| `tech[tech]` | bool | 科技/升级是否完成 |
+| `threat_level` | int 0–3 | 0 无；1 可视敌情；2 己方或盟友部队受损；3 基地受袭 |
+| `last_damaged_self` / `last_damaged_ally` | double | 己方 / 盟友基地类建筑最近一次受伤的时间戳（秒） |
+| `enemy_army_supply_visible` | double | 当前可见敌方战斗单位人口和 |
+| `ally_exists` | bool | 是否存在盟友（2 人合作时 true） |
+| `ally_base` / `self_base` / `enemy_base` | TilePosition | 起始点（`Player::getStartLocation()`；`enemy_base` 取最近敌方起始点或已侦察到的敌方基地） |
+| `player_pos` | Position | 盟友（玩家）当前部队中心，用于 `target:"player"` |
+| `mode` | string | 当前模式，默认 `develop` |
+| `order` | object | 当前军事意图，默认 `{"kind":"none"}` |
+| `vars` | map | 方案自定义变量（`setVar` / `varAtLeast` / `varEquals`） |
+| `playerOrder` | string | 聊天解析出的玩家指令：`none/attack/defend/follow/hold`，默认 `none`，60 秒过期 |
+
+采样时同步计算 `threat_level`、受损时间戳，**不要**在条件积木里每帧重复遍历单位。
+
+---
+
+## 3. 评估循环伪代码
+
+```text
+// 全局状态
+plan        : 当前已通过 schema 校验的方案
+prevPlan    : 上一次成功加载的方案（reload 失败时保留）
+bb          : Blackboard
+exec        : Executor { demand, order, nextActionFrame, nextOrderFrame }
+evalEvery   : plan.meta.evalEveryFrames ?? 12
+actionGap   : 2 帧（同一 Demand 两次落地尝试的最小间隔）
+orderGap    : 12 帧（同一 Order 两次下令的最小间隔）
+
+onStart():
+  loadPlan("bwapi-data/AI/plans/coop_terran.json")   // 失败则 log 并保持空方案（树都返回 WAIT）
+  bb.reset()                                          // mode="develop", order=none, vars={}
+  exec.reset()
+
+onFrame():                                            // 每帧
+  exec.tick()                                         // ① 每帧：落地当前 demand / order
+  if frame % evalEvery == 0:                          // ② 每 evalEvery 帧一次
+    tickPlan()
+
+onReceiveText(text):
+  if text == "reload": reloadPlan(force = true)       // 重读同一文件
+  if text startsWith "plan ": switchPlan(rest)        // 换方案（校验通过才切换）
+  // 可选（phase 1.5）：关键词 -> bb.playerOrder（攻击/防守/跟随/停），记录时间戳，60s 过期
+
+tickPlan():
+  if planFileMtimeChanged(): reloadPlan()             // 热重载：失败保留 prevPlan 并写错误日志
+  bb.sample()                                         // 见 §2，读一次游戏状态
+  bb.playerOrder = expireIfTimeout(bb.playerOrder, 60)
+  blackboard.orderIssued = false                       // 标记本轮决策是否写了新 order
+  runDecision(plan.decision)                            // ③ 先决策树
+  exec.setDemand(evalProd(plan.production))             // ④ 再生产树
+
+// ---------- 决策树：返回 HIT / MISS ----------
+runDecision(node) -> HIT | MISS:
+  switch node.type:
+    "priority":
+      for c in node.children:
+        if runDecision(c) == HIT: return HIT
+      return MISS
+    "if":
+      if evalCond(node.cond):
+        for c in node.then: runDecision(c)
+        return HIT
+      else:
+        for c in node.else: runDecision(c)
+        return HIT           // 有 else 也算该分支命中；无 else 返回 HIT 亦可（分支已被条件判断）
+      return MISS
+    "seq":
+      for c in node.children: runDecision(c)
+      return HIT
+    "every":
+      if globalFrame % node.frames == 0:
+        for c in node.children: runDecision(c); return HIT
+      return MISS
+    "cooldown":
+      if now - nodeLastRun[path] >= node.seconds:
+        nodeLastRun[path] = now
+        for c in node.children: runDecision(c); return HIT
+      return MISS
+    "setMode":  bb.mode = node.mode;  return HIT
+    "setVar":   bb.vars[node.name] = node.value; return HIT
+    "order":    bb.order = { kind: node.kind,
+                             target: resolveTarget(node.target),
+                             minArmySupply: evalExpr(node.minArmySupply, default=0),
+                             issuedAt: now };
+                if node.kind == "none": bb.order = { kind: "none" }
+                return HIT
+    default:    logUnknownBlock(node.type); return MISS
+
+// ---------- 条件求值（全部只读黑板）----------
+evalCond(node) -> bool:
+  always                       -> true
+  all                          -> every(evalCond, node.conds)
+  any                          -> some(evalCond, node.conds)
+  not                          -> !evalCond(node.cond)
+  mineralsAtLeast             -> bb.minerals >= evalExpr(node.value)
+  gasAtLeast                  -> bb.gas >= evalExpr(node.value)
+  supplyLeftAtMost            -> bb.supply_left <= node.value
+  supplyUsedAtLeast           -> bb.supply_used >= evalExpr(node.value)
+  workersAtLeast              -> bb.workers >= evalExpr(node.value)
+  armySupplyAtLeast           -> bb.army_supply >= evalExpr(node.value)
+  ownCountAtLeast             -> bb.own_count[node.unit, includePending=(node.includePending ?? true)] >= evalExpr(node.value)
+  hasTech                     -> bb.tech[node.tech] == true
+  modeIs                      -> bb.mode == node.mode
+  varAtLeast                  -> (bb.vars[node.name] ?? 0) >= node.value
+  varEquals                   -> (bb.vars[node.name] ?? null) == node.value
+  baseUnderAttack             -> now - bb.lastDamaged[who] <= (node.withinSeconds ?? 5)
+  threatAtLeast               -> bb.threat_level >= node.level
+  enemyArmySupplyAtLeast      -> bb.enemy_army_supply_visible >= node.value
+  gameSecondsAtLeast          -> bb.seconds >= node.value
+  playerOrderIs               -> bb.playerOrder == node.value
+  default                     -> logUnknownBlock; false
+
+// ---------- 生产树：返回 DONE | WAIT | DEMAND ----------
+evalProdList(list) -> DONE | WAIT | DEMAND:
+  for c in list:
+    r = evalProd(c)
+    if r is DEMAND: return r
+  return WAIT
+
+evalProd(node) -> DONE | WAIT | DEMAND:
+  switch node.type:
+    "priority":
+      for c in node.children:
+        r = evalProd(c)
+        if r is DEMAND: return r
+      return WAIT
+    "if":
+      if evalCond(node.cond): return evalProdList(node.then)
+      else:                   return evalProdList(node.else)     // else 省略 -> WAIT
+    "every":
+      if globalFrame % node.frames == 0: return evalProdList(node.children)
+      return WAIT
+    "cooldown":
+      if now - nodeLastRun[path] >= node.seconds:
+        nodeLastRun[path] = now
+        return evalProdList(node.children)
+      return WAIT
+
+    // ---- 生产叶子：都是 "ensure X" 语义 ----
+    default:
+      if node.when != null and !evalCond(node.when): return WAIT
+      req = resolveRequirement(node)          // 见下，产出 { satisfied, inProgress, canStart, demand }
+      if req.satisfied or req.inProgress: return DONE
+      if !req.canStart: return WAIT           // 前置不满足（缺科技/缺前置建筑/人口满等）
+      return DEMAND(req.demand)               // 资源不够由 Executor 判断，下个 eval 再试
+
+resolveRequirement(node):
+  ensureSupply   : 种族人口建筑 = race.getSupplyProvider()
+                   若 supply_left > buffer(默认2) 或 已有在造/在建的人口建筑 -> DONE
+                   否则 DEMAND{ build(种族人口建筑) }
+  trainWorker    : 目标 = evalExpr(target)
+                   workers(含生产队列) >= 目标 -> DONE
+                   否则若 资源>=成本 且 人口足够 -> DEMAND{ train(race.getWorker()) }
+  trainUnit      : 目标 = evalExpr(count); own_count[unit](含队列) >= 目标 -> DONE
+                   否则若 前置建筑/科技满足 且 可训练 -> DEMAND{ train(unit) }
+  buildBuilding  : 目标 = evalExpr(count ?? 1); own_count[building](含在建) >= 目标 -> DONE
+                   否则若 前置满足 -> DEMAND{ build(building, 选点: 基地附近/分矿) }
+  ensureGas      : 目标 = evalExpr(refineries ?? 1); 气矿数(含在建) >= 目标 -> DONE
+                   否则若 前置满足 -> DEMAND{ build(气矿) }
+                   气矿都完成但采气农民 < workers(默认3) -> DEMAND{ assignGas(workers) }
+  expand         : 目标 = evalExpr(targetCount ?? 2); 基地数(含在建) >= 目标 -> DONE
+                   若 minerals < evalExpr(minMinerals ?? 400) 或 无可扩张点 -> WAIT
+                   否则 DEMAND{ build(基地, 分矿点) }
+  research       : 已研究完 或 正在研究 -> DONE
+                   否则若 前置科技/建筑满足 且 资源够 -> DEMAND{ research(tech) }
+  unknown        : logUnknownBlock; WAIT
+
+// ---------- 每帧执行器 ----------
+exec.tick():
+  now = frame
+  if demand != null and now >= nextActionFrame:
+    if tryExecute(demand):                 // 检查资源/人口/前置，向合适的空闲单位发 BWAPI 指令
+      nextActionFrame = now + actionGap
+      demand = null                       // 下个 tickPlan 会重新生成
+    // 失败则等下个 eval（不改变 nextActionFrame 太多，避免刷指令）
+  if order != null and order.kind != "none" and now >= nextOrderFrame:
+    if bb.army_supply >= order.minArmySupply:
+      issueArmyOrder(order)                // 见 §4
+      nextOrderFrame = now + orderGap
+```
+
+---
+
+## 4. Order 与 Executor 语义
+
+| kind | 行为（对己方战斗单位） |
+|---|---|
+| `none` | 无意图：部队在基地待命/回防，不主动出击 |
+| `defend` + `selfBase`/`allyBase` | 部队集结到 `target` 据点周围（防守半径）并攻击进入半径的敌人 |
+| `assist` + `player` | 跟随 `player_pos`，攻击玩家附近的敌人；玩家转移时部队跟进 |
+| `attack` + `enemyBase`/`nearestEnemyBase` | 集结后推进到目标，攻击沿途与目标附近敌人 |
+| `follow` + `player` | 贴身跟随玩家，不主动接敌（除非被攻击） |
+| `retreat` | 退回 `selfBase` |
+| `scout` | 派 1 个农民/非战斗单位侦察 `nearestEnemyBase` |
+
+- 意图是**持久**的：只在 `tickPlan` 时被决策树覆盖；`orderGap` 只限制重复下令频率。
+- `minArmySupply` 大于当前 `army_supply` 时 Executor 等待（意图保留）。
+- Executor 只对**空闲**单位下令，不打断正在执行的攻击/移动；同一单位下一命令间隔 ≥ `orderGap`。
+
+---
+
+## 5. 稳定性 / 错误处理约定
+
+1. **schema 校验**：`reload` / 切换方案时用 Ajv（GUI 端）/ 等价校验（C++ 端可只做结构检查 + 未知 type 降级）。校验失败 → 保留旧方案，写 `bwapi-data/write/plan-errors.log`。
+2. **未知积木**：条件 → `false`；生产 → `WAIT`；决策 → `MISS`。不崩游戏。
+3. **模式防抖**：`baseUnderAttack` 的 `withinSeconds` 天然带迟滞；需要更强迟滞可在规则里用 `var` + `cooldown`。
+4. **每帧预算**：`tickPlan` 只在 `evalEveryFrames` 时跑，采样 O(单位数)；`evalCond/evalProd` 只读黑板，不再遍历游戏对象。
+5. **热重载**：每 `tickPlan` 检查方案文件 mtime（不读内存缓存外的内容）；文件写入过程中切勿半截替换——GUI 保存时先写 `.tmp` 再原子 `rename`。
+6. **聊天指令**：`reload` 重载当前方案；`plan <文件名>` 切换 `bwapi-data/AI/plans/<文件名>.json`；`playerOrder` 关键词解析（可选，phase 1.5）：含"进攻/attack/go" → `attack`；含"防守/defend/回来" → `defend`；含"跟我/follow" → `follow`；含"停/hold" → `hold`；60 秒无新指令自动回 `none`。
+
+---
+
+## 6. 首批积木（15 条件 + 3 决策动作 + 7 生产 + 5 控制 = 30 余个）
+
+完整字段、标题与参数见 `contract/blocks.json`。**单位/建筑/科技名必须用 BWAPI 枚举名**（`UnitType::getType()` / `TechType::getType()` 解析，如 `Terran_Marine`、`Terran_Barracks`、`Stim_Packs` 而不是 `Stim_Pack`；解析失败会在 `plan-errors.log` 记录一次并跳过该节点）。速览：
+
+- **条件 cond**：`always / all / any / not / mineralsAtLeast / gasAtLeast / supplyLeftAtMost / supplyUsedAtLeast / workersAtLeast / armySupplyAtLeast / ownCountAtLeast / hasTech / modeIs / varAtLeast / varEquals / baseUnderAttack / threatAtLeast / enemyArmySupplyAtLeast / gameSecondsAtLeast / playerOrderIs`
+- **决策动作 order**：`setMode / setVar / order`
+- **生产动作 prod**：`ensureSupply / trainWorker / trainUnit / buildBuilding / ensureGas / expand / research`（均支持可选 `when` 门控）
+- **控制 ctrl**：`priority`（两树语义不同）、`if`（两树）、`seq`（仅决策）、`every`、`cooldown`
+
+典型方案的评估顺序：`priority[ 基地受袭 self → 基地受袭 ally → 玩家指令 → 进攻阈值 → 兜底 develop ]`，生产树 `priority[ 卡人口补人口 → 按模式分支 → 发育顺序 ]`（见 `plans/coop_terran.json`）。
+
+---
+
+## 7. C++ 实现落点（下一步）
+
+- 新建工程 `MurphyAIModule`（复制 `ExampleAIModule.vcxproj`，PlatformToolset v143，Win32 Release），输出 `bwapi-data/AI/MurphyAIModule.dll`，导出 `gameInit / newAIModule`；`bwapi.ini` 的 `ai` 指过去。
+- 源文件建议：
+  - `runtime/Blackboard.h/.cpp` — §2 采样 + 威胁/受损计时 + `vars/mode/order/playerOrder`
+  - `runtime/BlockRegistry.h/.cpp` — 积木 id → 解析/校验/渲染元数据（可读 `blocks.json` 或编译内置）
+  - `runtime/Plan.h/.cpp` — JSON 加载（header-only `nlohmann/json`）+ 结构校验 + mtime 热重载
+  - `runtime/DecisionRunner.cpp` / `runtime/ProductionRunner.cpp` — §3 两个求值器
+  - `runtime/Executor.h/.cpp` — §4 demand 落地与 army order
+  - `AIModule.cpp/.h` — 仅做 `onStart/onFrame/onReceiveText` 转发与 `Broodwar <<` 日志
+- 运行期日志：`bwapi-data/write/murphy.log`（tickPlan 摘要、模式切换、demand/order、错误）。
+- GUI（第二阶段）只读 `blocks.json` + `plan.schema.json`，写 `bwapi-data/AI/plans/*.json`（原子写），不直接参与游戏进程。
+
+---
+
+## 8. 实现状态（2026-12-20，契约 v1 首版）
+
+工程：`MurphyAIModule/MurphyAIModule.vcxproj`（v143，Win32，Debug/Release；`ProjectReference` → `Runtime/BWAPI/Release_Binary/BWAPILIB/BWAPILIB.vcxproj`）
+
+| 文件 | 职责 |
+|---|---|
+| `Source/Json.h/.cpp` | 零依赖 JSON DOM + 解析器（对象/数组/字符串/数字/布尔/null，`\u` 与代理对转 UTF-8，嵌套深度上限 64） |
+| `Source/Runtime.h/.cpp` | Profile、Blackboard 采样、plan 加载 + mtime 热重载、`evalExpr` / `evalCond` / 决策树 `runDecision` / 生产树 `evalProd`、聊天指令与 `playerOrder` 解析、日志 |
+| `Source/Executor.h/.cpp` | 生产 Demand 落地：`tryBuildStructure`（近基地 / 气矿 / 扩张选点）、`tryTrain`、`tryAssignGas`、`tryResearch`；`issueArmyOrder`（attack/defend/assist/follow/retreat/scout） |
+| `Source/MurphyAIModule.h/.cpp`、`Source/Dll.cpp` | `BWAPI::AIModule` 回调转发；导出 `gameInit` / `newAIModule` |
+| `Source/Executor.cpp` | 执行节流：`kActionGap = 2` 帧、`kOrderGap = 12` 帧 |
+
+实现取舍（与上文伪代码/契约的对应）：
+
+- 未引入 `nlohmann/json`，改用自带 `Json.h/.cpp`（零依赖、体积小）。
+- 契约 §7 里建议的 `Blackboard` / `PlanLoader` 等拆分合并进 `Runtime.h/.cpp`（首版从简），后续如膨胀再拆。
+- `countOwn(type, includePending)`：`allUnitCount` 不包含训练队列 → 额外累加 `getTrainingQueue()`，Zerg 蛋用 `Unit::getBuildType()` 计入；建筑在建已由 `allUnitCount` 覆盖，不重复计数。
+- `ensureGas` 简化：`refineries` 已含在建；采气农民数按 `isGatheringGas() || isCarryingGas()` 统计并与 `workers × 完成气矿数` 比较。
+- `order` 仅在 `kind/target/minArmySupply` 变化时写 `murphy.log`；`setMode` 仅在模式变化时写日志。
+- `order.kind = "none"` 清除意图；`attack/defend/assist/retreat` 用 `Unit::attack(Position)`（攻击移动），`follow` 用 `Unit::move(Position)`，`scout` 派一个空闲农民 `move` 到目标；每 `kOrderGap` 帧重发一次（`minArmySupply` 不足时等待）。
+- 失败重试：Demand 执行失败（资源不够、前置未满足、无空闲建造者/选点失败）返回 `false`，保留 Demand 并在 `kActionGap` 帧后重试；每 `tickPlan` 会重新求值生产树覆盖 Demand。
+- 工人管理（2026-12-20 修复）：`Executor::manageWorkers` 每 6 帧检查一次己方空闲农民——背矿先 `returnCargo()`，否则 `gather()` 最近的矿脉；正在建造、采气、执行其他命令的工人不打扰。首版漏了这一步导致 SCV 原地不动、矿石不增长。
+- 调试日志（2026-12-20 新增）：`first sample: workers=N minerals=N ...`（开局第一帧样本）、`demand -> <label>`（生产需求切换，如 `demand -> trainWorker` / `trainUnit:Terran_Marine` / `buildBuilding:Terran_Barracks` / `none`）。
+- 扩张/阻塞修复（2026-12-20 第二轮）：
+  - 问题：生产树里 `expand` 位于兵营2/学院/Stim 之前，选址或建造失败时 `expand` 持续返回 DEMAND，`priority` 被永久卡住，后续节点全部饿死；且旧进攻门槛（aggression 25 → 28 人口）高于 develop 阶段陆战队目标（8），军队永远不会出击。
+  - `evalLeaf(expand)`：门槛改为 `max(minMinerals, 基地矿价)`（人族 400 矿）。
+  - `findExpansionTile` 重写：起始点优先 → 矿物簇回退；每个候选点用 `getBuildLocation(range=20)` + `canBuildHere` + 与主基地/盟友基地/敌方基地/已有基地的距离约束校验。
+  - `Executor::tryBuildStructure` 失败原因 `logOnce` 写入 `murphy.log`：`exec: no valid build tile for <type> (placement=...)`、`exec: build command failed for <type> at (x,y) err=...`、`exec: cannot start <type> (prerequisites not met)`、`exec: no available worker to build <type>`。
+  - 示例方案 `coop_terran.json` 调整：`expand` 移到发展序列末尾（失败不再阻塞后续）；进攻门槛 `aggression` 表达式 `min:8,max:24`（当前权重 25 → 12 人口，order `minArmySupply` 同步）；develop 陆战队 `army` 8..16（→12）、攻/协防分支 `army` 12..20（→16）。
+- 闪退修复（2026-12-20 第三轮，Errors\2026 Dec 20.txt 23:23:13，FAULT 在 MurphyAIModule.dll）：
+  - 根因：MSVC 14.44 在 `Executor::tick` 的 switch 跳转表分派处把 `this` 传错（ECX 实际是 `frame+2`）。此前各 `try*` 处理函数都不访问 Executor 成员所以从未暴露；新增 `Executor::onceKeys_` 后 `tryBuildStructure → logOnce → set::insert` 首次解引用 `this` 即崩溃（崩溃寄存器 ECX=ESI=0xE4B，正好等于 frame+2）。
+  - 修复：所有 Demand 处理函数（`tryExecute/tryBuildStructure/tryTrain/tryAssignGas/tryResearch/issueArmyOrder/manageWorkers`）改为 `murphy` 命名空间下的普通自由函数（无 `this`）；`onceKeys_/logOnce` 移入 `Runtime`（`Runtime::onceLogged_` / `Runtime::logOnce`），Executor 类只保留 `hasDemand_/demand_/nextActionFrame_/nextOrderFrame_/lastOrderKey_` 与 `reset/setDemand/tick`。
+  - 已用反汇编核对新 DLL：`tryBuildStructure` 等自由函数只通过显式参数（Runtime&、const Demand&）取数据，调用点参数寄存器设置正确。
+- 卡顿修复（2026-12-20 第四轮）：
+  - 现象：SCV 建造建筑时帧率明显卡顿。日志显示 `expand` 长期保持为当前 DEMAND（如 23:40:27→23:40:50 之后一直未变），而 `Executor::tick` 每 2 帧重试一次失败的 DEMAND → 每次 `tryBuildStructure(expand)` 都执行 `findExpansionTile`，对每个矿物候选调用 `getBuildLocation(range=20)` + `canBuildHere`，几十个候选 × 每 2 帧 → 每帧预算被吃光。
+  - 修复 1（失败退避）：`Executor::tick` 中 `tryExecute` 失败后改为 `nextActionFrame_ = frame + kFailGap (24 帧≈1s)`；成功后仍为 `kActionGap=2`；`setDemand` 检测到 DEMAND 变化（kind/label 不同）时把 `nextActionFrame_` 归零立即尝试，同一 DEMAND 保持退避。
+  - 修复 2（扩张选点缓存）：`Runtime` 新增 `expandCache_ / expandCacheFrame_ / expandCacheValid_`；`tryBuildStructure(Expansion)` 仅在缓存失效且距上次搜索 ≥ `kExpandRecheck (168 帧≈7s)` 时才调用 `findExpansionTile`，找到后写入日志 `exec: expansion site found at (x,y)` 或 `exec: no valid expansion site found (rechecking every ~7s)`；建造成功或失败后缓存失效并进入下一个 7s 周期。
+  - 修复 3：NearBase 的 `getBuildLocation` 搜索半径 32 → 16；`manageWorkers` 的 `getClosestUnit(IsMineralField)` 限定半径 384。
+- 进攻停滞修复（2026-12-20 第五轮，日志 `23:37:52 mode -> attack` 后 23:40:27→23:41:59 一直 `expand`，`23:44:54 game end, winner=no`）：
+  - 现象：学院/Stim 完成后，约 12+ 枪兵站在一个矿点不动，生产也停（develop 兜底分支已全部满足，只剩失败的 `expand`）。
+  - 根因 1：`issueArmyOrder` 的 `attack` 只把全部战斗单位 `attack(Position)` 到固定的 `enemyBase` 中心坐标，到达后若无可见敌人就永远站着，没有追击/扫图逻辑；`assist/defend` 也不会主动找可见敌人。
+  - 根因 2：方案上限太低且无后续扩张项：develop 只出 12 个陆战队、attack 只出 16 个、无工程湾/攻防升级；打完后生产树只剩失败的 `expand`，表现为 AI 停工。
+  - 修复：`issueArmyOrder` 改为动态选目标——`attack` 优先打最近的可见敌方单位/建筑；目标点 8 格内无敌人时依次扫其他起始点（排除己方/盟友主矿与当前点），2 人图则扫其他远离己方基地的矿簇（每次换点写一次 `exec: nothing at attack target, sweeping to (x,y)`）；`assist`/`defend` 若目标附近 16/24 格内有可见敌人则打敌人。
+  - 方案调整：develop 陆战队 `army` 8..16 → 10..18（→14）；attack/assist 分支陆战队 12..20 → 16..28（→23）、兵营 2 → 3 座；develop 在 Stim 后新增 `Terran_Engineering_Bay` + `research Terran_Infantry_Weapons`，再是 `expand`。
+- 来回走修复（2026-12-21 第六轮，日志 `00:08:36 mode -> attack` → `00:08:48 exec: nothing at attack target, sweeping to (1472,4432)`）：
+  - 根因：sweep 目标没有持久化。`issueArmyOrder` 每次（每 12 帧）都从 `target = baseCenter(enemyBase)` 重新算：军队走出 baseT 8 格后 `armyCenter.getDistance(target) <= 8*32` 变假 → 目标又变回 baseT → 部队掉头；回到 8 格内又触发 sweep → 在 baseT 与 sweep 点之间来回走（振荡）。
+  - 修复：`Runtime` 新增 `attackSweep_ / attackSweepValid_ / attackSearching_ / attackVisited_`（vector<Position>，5 格半径去重）；到达 baseT 且无可见敌人后进入 searching：持久走向当前 sweep 点，抵达（≤4 格）才标记 visited 并就近选下一个未访问点（其他起始点优先，其次远离己方/盟友基地与 baseT 的矿簇），全部访问过则清空 visited 重新巡逻；发现任何可见敌人立即清空 sweep 并转入追击。`order` 变化（kind/target/minArmy 变化）时清空状态。
+  - 日志：`order -> attack @enemyBase (minArmy=12) selfBase=(x,y) enemyBase=(x,y) allyBase=(x,y)`（便于核对目标点）；sweep 换点 `exec: nothing at attack target, sweeping to (x,y)`。
+- 多通道执行重构（2026-12-21 第七轮，"经济上千但建筑不落地"）：
+  - 根因：旧生产评估只返回**单个** DEMAND（`priority` 遇到第一个 DEMAND 就停）。develop 序列里 `trainUnit:Terran_Marine` 排在兵营2/学院/工程湾之前，而训练是慢需求：只要陆战队未达标，它一直是唯一 DEMAND；兵营在忙 → `tryTrain` 失败退避 24 帧后重试，后面的建筑全部被饿死；矿物自然堆到上千。
+  - 思路：不引入真实 OS 线程（BWAPI API 非线程安全，所有调用必须在游戏主线程），而是在主线程内做**独立通道**：`ChTrain / ChBuild / ChExpand / ChResearch / ChWorker`。
+  - `DemandSet`（Runtime.h）：5 个通道槽位；`evalProd` 改为**扫完整棵生产树**，按树序为每个通道填第一个未满足 DEMAND（同通道已有则忽略，保证通道内优先级不变）。
+  - `Executor`：每通道独立 `hasDemand_/demand_/nextActionFrame_`；每帧依次尝试所有通道；成功 `kActionGap=2`，失败 `kFailGap=24`；`setDemands` 在通道 DEMAND 变化时把该通道计时器归零。
+  - 效果：训练/建筑/研究/扩张/采气分配互不阻塞；例如兵营在训练的同一时刻，另一 SCV 可并行落地下一座兵营/学院/工程湾，气矿与研究也可各自推进。
+  - 日志：单条 `demand -> ...` 改为 `demands -> train:... build:... expand:... research:... worker:... none`（变化时才写）。
+- 只读状态快照 PlayerState（2026-12-21 第八轮）：
+  - `Blackboard` 重命名并扩展为 `PlayerState`：`sample()` 在每次 `tickPlan` 开头**一次性**重建整份快照，条件/生产树/各通道 Executor 只读同一份数据（仅命令下发时用 BWAPI 即时值复核）。
+  - 新增字段：`mineralWorkers / gasWorkers / idleWorkers / workers`；`allCount`（UnitType id → 含在建/生产队列/虫蛋的拥有数）、`doneCount`（仅完成）；`techDone / upgradeDone / researchingTechs / upgradingUpgrades` 及 `hasTech()/hasUpgrade()/countAll()/countDone()`；`combatUnits`（已完成战斗单位列表）+ `armyCenter/armyCenterValid`；`visibleEnemyPos`（全部可见敌方单位/建筑坐标，`enemyArmySupplyVisible` 由它计算）；静态地图数据 `allStartLocations`、`mineralSpots`（矿点 tile+pos，进游戏后采样一次）。
+  - **扩张点信息**：`PlayerState::expansionSites`（tile、中心 pos、附近矿数/气矿数、距主基地距离，按由近到远排序，最多 4 个）。由 `Runtime::refreshExpansionSites()` 在每轮采样里按缓存刷新（默认 168 帧≈7s 一次，或 `invalidateExpansionSites(frame)` 后下一轮重算）；`getBuildLocation(20)+canBuildHere+距离约束` 从 Executor 移到 Sampler 一次完成；Executor 只用 `expansionSites[0].tile`，建造成功/失败后调用 `invalidateExpansionSites`。
+  - `countOwn / prereqsMet / hasProducerFor / canBuildStructure / hasTech 条件 / ensureGas 采气人数 / research 完成与研究中判断` 全部改为读快照；`issueArmyOrder` 的战斗单位、军队中心、可见敌人、扫图起始点/矿点全部读快照。
+  - 每 24 次评估（约 12 秒）把快照写入 `bwapi-data/write/state.json`（frame/seconds/矿气人口/各类工人/armySupply/mode/order/armyCenter/expansionSites/visibleEnemies/threatLevel），供 GUI/调试。
+- 建造防抢占（2026-12-21 第九轮，"多个农民抢一个建造导致都造不了"）：
+  - 根因：建筑在 SCV/Probe 走到工地之前不生成单位，`countOwn(type, true)` 仍为 0；每 12 帧重新评估时又派一个"可用"农民去同一工地（之前派出的农民在走路，已不算 idle/采矿），越派越多；且 `manageWorkers` 每 6 帧对"看起来还 idle"的农民下采矿命令，会覆盖刚下发的建造命令；多通道（ChBuild/ChExpand/ChWorker）同帧可能选到同一个农民。
+  - 修复：`Runtime::pendingBuilds_`（`PendingBuild{type, tile, workerId, startFrame}`）作为"已派出建造"的预留表。
+    - `tryBuildStructure` 成功下发 `worker->build()` 后登记预留；选工人时跳过已被预留的农民；发现同类型同位置（<2.5 格）已有预留则直接返回 false。
+    - `countOwn(type, includePending=true)` 把预留中的同类建筑计入数量 → 生产树在看到"已派出"后不再重复发 DEMAND。
+    - `manageWorkers`、`tryAssignGas` 选农民时同样跳过预留中的农民，避免采矿/采气命令覆盖建造命令。
+    - `sample()` 每轮对账：① 目标格 3 格内出现该建筑单位（已开工）→ 移除预留，此后由 `allCount` 统计；② 农民消失 / 变回 idle 且非建造中（订单被取消或走不到）/ 超过 60 秒 → 移除预留，生产树下一轮会重新下需求（扩张点缓存同时失效重算）。
+- 建造失败重试 / 防饿死（2026-12-21 第十轮，"goal build 占位失败后农民不重试、AI 不发展"）：
+  - 现象：日志 `00:32:28 exec: trying expansion site (84,16)` → `exec: build command failed for Terran_Command_Center at (84,16) err=Unbuildable_Location`，之后无新需求；`state.json` 里矿 898/气 416、armySupply 0。
+  - 根因 1：失败后 `getBuildLocation`/`expansionSites[0]` 下一次仍给出同一个已被占/不可建的格，反复失败；且工人抵近后订单被取消（占位）时只移除预留、不记失败，下一次又选同一格。
+  - 根因 2：失败的那个 build 叶子仍是该通道的 DEMAND（同一 label），占着 `ChBuild`/`ChExpand`，排在它后面的兵营/学院/工程湾/训练生产者条件全被卡住（例如 `ensureSupply` 一直失败 → 永远轮不到兵营2、学院）。
+  - 修复：`Runtime::blockedTiles_`（tile + untilFrame）与 `buildLabelCooldown_`（label → untilFrame）。
+    - `blockBuildAttempt(label, tile, frame)`：失败格拉黑 240 帧（10s）；该 build 需求 label 冷却 60 帧（2.5s）。`isTileBlocked/isBuildLabelCoolingDown` 供采样/评估读取。
+    - `evalProd` 的叶子：结果若是 `BuildStructure` 且 label 在冷却 → 该叶子本轮不产生 DEMAND → 同通道后面排队的其他建筑需求得以进入。
+    - NearBase 选点改为绕主基地 17 个偏移点（±6/±10 格）各调用 `getBuildLocation(range=4)`，跳过被拉黑/已有同类预留的格；Expansion 改为从 `expansionSites` 里挑第一个未被拉黑的 site。
+    - 触发点：`worker->build()` 返回 false、`target` 无效（只冷却 label）、以及 `sample()` 对账发现建造订单被取消（`worker->isIdle()` 且未开工 / 超时 60s）→ 拉黑该格并记日志 `exec: construction at (x,y) was canceled, tile blacklisted for 10s`。
+    - `PendingBuild` 增加 `label` 字段以便失败时冷却对应需求。
+- 类型名解析：`UnitType::getType / TechType::getType / UpgradeType::getType`（忽略空格与下划线、大小写不敏感）；未知类型 `warnOnce` 写 `plan-errors.log`，节点降级为跳过/条件为假。
+- 选址与续建（2026-12-22 第十一轮，三个问题：建筑不靠矿周边 / 建造前不校验占位 / 学院后科技停摆）：
+  - 现象（日志 21:31:52 局）：`Unit_Busy` 反复失败（`Terran_Academy at (14,67)`、`Terran_Supply_Depot at (13,67)`、`Terran_Command_Center at (34,85)`）、`construction at (15,69)/(9,75)/(13,67) was canceled`；最后 `supplyUsed=supplyTotal=68` 卡死、矿 2904/气 1396 堆积，生产只剩 `train:trainUnit:Terran_Marine` + 反复失败的 `expand:expand`，学院之后无任何科技需求。
+  - 根因 1（选址）：NearBase 用 17 个固定偏移 + `getBuildLocation`，不检查格子上是否有单位/其他待建预留，不同建筑会选到同一个格子 → 工人到场被占位卡住、`Unit_Busy`/订单取消。
+  - 根因 2（校验）：`getBuildLocation` 不保证目标格无单位；`worker->build()` 前没有独立的"格子是否被单位/地形占用"检查。
+  - 根因 3（科技停摆）：半途丢建造者的 Terran 残楼（`!isCompleted && !isConstructing`）永久留在 `allCount` 中 → `countOwn(type, true) > done` 永远成立：补给站残楼让 `ensureSupply` 再也发不出需求（人口 68/68 卡死），工程湾残楼让 `buildBuilding:Terran_Engineering_Bay` 被判"已满足"而 `research:Terran_Infantry_Weapons` 又因 `countDone(Engineering_Bay)<=0` 永远不成立；同时 `sample()` 的 `started` 判定会把同类型**已完成**的相邻建筑误认成新预留已开工，提前抹掉预留。
+  - 修复：
+    - `Runtime::isFootprintFree(tile, type, isRefinery)`：边界 + 逐格 `isBuildable` + `canBuildHere`（非气矿）+ 逐格 `getUnitsOnTile` 扫描（任何地面单位/建筑/矿/气（气矿对精炼厂放行）都视为占用）；`isRefinery` 必须踩在 `Resource_Vespene_Geyser` 上。
+    - `findNearBaseTile`（Executor）：在基地 ±11 格窗口枚举所有候选，评分 `距基地 + 0.45×距矿簇质心` 升序，排除基地→矿脉走廊（垂距 <2 格）避免堵矿，按序返回第一个通过 `placementReady`（未拉黑 + `isFootprintFree` + 与任何 pending 的预留矩形（外扩 1 格）不重叠）的格子 → 优先贴着基地/矿脉造。
+    - `findGeyserTileForBuild`：所有 20 格内气矿按距离排序，取第一个 `placementReady(..., isRefinery=true)` 的。
+    - Expansion：`refreshExpansionSites` 改为绕 desired 5 个锚点各试 `getBuildLocation` 并用 `isFootprintFree` 过滤；Executor 逐条用 `placementReady` 复验候选点。
+    - 续建：`PlayerState::unfinishedBuildings` 每轮采样收集己方未完成建筑；`Executor::tick` 每 12 帧调用 `resumeAbandonedBuildings`：对无建造者（`getBuildUnit()` 为空/未建造）的残楼，派一个空闲/采矿 SCV `rightClick`（失败则 `repair`）续建，同一建筑 5s 重试一次，写日志 `exec: resuming construction of X at (x,y)`（仅 Terran；P/Z 自动完成）。
+    - `sample()` 对账：`started` 只认同类型**未完成**的建筑；农民回到采矿/采气、或在造别的东西、或空闲/超时 60s → 取消预留并拉黑该格。
+    - 已部署：`bwapi-data/AI/MurphyAIModule.dll` 437,248 B（21:53:06，sha `5DC1F7D2…`）。
+- 黑匣子 / 黑盒转储增强（2026-12-22 第十二轮）：
+  - `state.json` 在原有字段后追加：`units`（己方单位普查，含在建/队列/预留）、`techs`/`upgrades`/`researching`/`upgrading`、`unfinished`（未完成建筑：类型/位置/HP%/是否有建造者 `builder`）、`pendingBuilds`（已派工未开工的预留）、`blockedTiles`（失败格子黑名单及到期帧）、`channels`（5 条执行通道各自 in-flight 需求 label + 距下次重试帧数）。
+  - 新增 `bwapi-data/write/blackbox.json`：`time/frame/seconds/矿气人口/mode/order` + `events`（最近 200 条带时间戳事件）。`Runtime::recordEvent()` 写入内存环形缓冲，不落 murphy.log；`logLine` 的内容也会进环（不重复），所以黑盒里能同时看到状态变化与最后一串命令。
+  - 命令流水（只进黑盒，不刷 murphy.log）：`cmd: build X by worker#id at (x,y)`、`cmd: train X`、`cmd: assign gas worker#id`、`cmd: research ...`、`cmd: worker#id resume X at (x,y)`、`fail: build X at (x,y) err=...`、`order: kind|target|minArmy`（仅在 order key 变化时记一次，避免刷屏）。
+  - 写出时机：每 24 次评估（≈12s）先写 `state.json` 再写 `blackbox.json`；`onEnd` 时强制再写一次（终局/崩溃前的最后现场）。
+  - `Executor::tick` 每帧把 `hasDemand_/demand_.label/nextActionFrame_` 镜像到 `Runtime::channelDebug[ch]` 供快照读取。
+  - 已部署：`bwapi-data/AI/MurphyAIModule.dll` 459,264 B（22:03:44，sha `D0736351…`）。
+- 聊天：`onSendText` 里 `reload`、`plan <name>` 为命令；其余文本与 `onReceiveText`（来自自己或盟友）解析为 `playerOrder`（60 秒过期）——ASCII 关键词 `attack/go`、`defend/come back`、`follow`、`hold/stop`、`assist/help`，以及 GBK 编码的中文关键词（进攻/回来/防守/跟我/停/协防）。
+- 日志：`bwapi-data/write/murphy.log`（plan loaded、mode/order 变更、playerOrder、game end、player left）；`bwapi-data/write/plan-errors.log`（缺失/解析失败/未知积木，按 key 去重）。
+- 部署：`bwapi-data/AI/MurphyAIModule.dll`；方案 `bwapi-data/AI/plans/coop_terran.json`（来自 `plans/coop_terran.json`）；`bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/MurphyAIModule.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。
+
+构建命令（BuildTools 2022，Release|Win32）：
+
+```
+"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe" ^
+  "MurphyAIModule\MurphyAIModule.vcxproj" /p:Configuration=Release /p:Platform=Win32 /m /v:minimal
+```
+
+产物：`MurphyAIModule\Release\MurphyAIModule.dll`（导出 `gameInit` / `newAIModule`；依赖 KERNEL32 + `MSVCP140.dll` / `VCRUNTIME140.dll` / UCRT，运行库本机已具备）。
+
+待游戏内验证（本版本只编译，未启动游戏）：Terran 流程（SCV/Marine/Barracks/Academy/Stim_Packs/分矿/采气）、Attack/Defend 指令的实际效果、`murphy.log` 写出。

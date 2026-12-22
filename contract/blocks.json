@@ -1,0 +1,341 @@
+{
+  "schemaVersion": 1,
+  "contractVersion": 1,
+  "description": "Murphy AI 首批积木目录（契约 v1）。GUI 用 title/summary/params 渲染；Runtime 用 id/params 解析。",
+
+  "weights": [
+    { "id": "economy",    "title": "经济扩张", "default": 60, "description": "农民数量与采矿效率的目标规模" },
+    { "id": "expansion",  "title": "扩张分矿", "default": 40, "description": "开分矿的意愿，影响扩张时机与农民上限" },
+    { "id": "tech",       "title": "科技攀爬", "default": 50, "description": "开气、升本、研究科技的前置权重" },
+    { "id": "army",       "title": "兵力规模", "default": 50, "description": "常规部队数量目标" },
+    { "id": "aggression", "title": "进攻性",   "default": 30, "description": "主动进攻所需的兵力门槛与时机" },
+    { "id": "defense",    "title": "防御",     "default": 50, "description": "受袭时补兵、补防的力度" },
+    { "id": "support",    "title": "协防玩家", "default": 70, "description": "响应玩家指令、支援玩家作战的意愿" }
+  ],
+
+  "presets": {
+    "balanced": {
+      "title": "均衡",
+      "weights": { "economy": 60, "expansion": 40, "tech": 50, "army": 50, "aggression": 30, "defense": 50, "support": 50 }
+    },
+    "economy": {
+      "title": "经济扩张",
+      "weights": { "economy": 90, "expansion": 70, "tech": 45, "army": 35, "aggression": 15, "defense": 40, "support": 45 }
+    },
+    "tech": {
+      "title": "科技攀爬",
+      "weights": { "economy": 55, "expansion": 30, "tech": 95, "army": 40, "aggression": 20, "defense": 45, "support": 50 }
+    },
+    "swarm": {
+      "title": "人海战术",
+      "weights": { "economy": 65, "expansion": 25, "tech": 20, "army": 95, "aggression": 70, "defense": 35, "support": 50 }
+    },
+    "coop": {
+      "title": "合作助手",
+      "weights": { "economy": 70, "expansion": 35, "tech": 45, "army": 55, "aggression": 25, "defense": 55, "support": 85 }
+    }
+  },
+
+  "modes": [
+    { "id": "develop", "title": "发育" },
+    { "id": "defend",  "title": "防守" },
+    { "id": "assist",  "title": "协防" },
+    { "id": "attack",  "title": "进攻" },
+    { "id": "retreat", "title": "撤退" }
+  ],
+
+  "orderKinds": [
+    { "id": "none",    "title": "无（清除意图）" },
+    { "id": "attack",  "title": "进攻" },
+    { "id": "defend",  "title": "防守" },
+    { "id": "assist",  "title": "协防/跟随玩家作战" },
+    { "id": "follow",  "title": "跟随" },
+    { "id": "retreat", "title": "撤退" },
+    { "id": "scout",   "title": "侦察" }
+  ],
+
+  "orderTargets": [
+    { "id": "selfBase",         "title": "己方主基地" },
+    { "id": "allyBase",         "title": "盟友（玩家）主基地" },
+    { "id": "enemyBase",        "title": "敌方主基地" },
+    { "id": "nearestEnemyBase", "title": "最近的敌方基地" },
+    { "id": "player",           "title": "玩家当前位置" }
+  ],
+
+  "blocks": [
+    {
+      "id": "always", "category": "cond", "title": "恒真",
+      "summary": "永远为真，用作兜底分支。",
+      "params": []
+    },
+    {
+      "id": "all", "category": "cond", "title": "全部满足",
+      "summary": "所有子条件都为真时才为真。",
+      "params": [
+        { "name": "conds", "label": "子条件", "type": "cond[]", "required": true }
+      ]
+    },
+    {
+      "id": "any", "category": "cond", "title": "任一满足",
+      "summary": "任意一个子条件为真即为真。",
+      "params": [
+        { "name": "conds", "label": "子条件", "type": "cond[]", "required": true }
+      ]
+    },
+    {
+      "id": "not", "category": "cond", "title": "取反",
+      "summary": "子条件为假时反而为真。",
+      "params": [
+        { "name": "cond", "label": "子条件", "type": "cond", "required": true }
+      ]
+    },
+    {
+      "id": "mineralsAtLeast", "category": "cond", "title": "晶体矿 ≥",
+      "summary": "当前晶体矿大于等于阈值。",
+      "params": [
+        { "name": "value", "label": "阈值", "type": "expr", "required": true, "unit": "晶体矿" }
+      ]
+    },
+    {
+      "id": "gasAtLeast", "category": "cond", "title": "高能瓦斯 ≥",
+      "summary": "当前高能瓦斯大于等于阈值。",
+      "params": [
+        { "name": "value", "label": "阈值", "type": "expr", "required": true, "unit": "瓦斯" }
+      ]
+    },
+    {
+      "id": "supplyLeftAtMost", "category": "cond", "title": "剩余人口 ≤",
+      "summary": "人口余量（上限-已用）小于等于 N，将卡人口时触发。",
+      "params": [
+        { "name": "value", "label": "余量上限", "type": "number", "required": true, "default": 1, "min": 0, "unit": "人口" }
+      ]
+    },
+    {
+      "id": "supplyUsedAtLeast", "category": "cond", "title": "已用人口 ≥",
+      "summary": "当前已用人口大于等于阈值。",
+      "params": [
+        { "name": "value", "label": "阈值", "type": "expr", "required": true, "unit": "人口" }
+      ]
+    },
+    {
+      "id": "workersAtLeast", "category": "cond", "title": "农民数 ≥",
+      "summary": "己方农民数量大于等于阈值。",
+      "params": [
+        { "name": "value", "label": "阈值", "type": "expr", "required": true, "unit": "个" }
+      ]
+    },
+    {
+      "id": "armySupplyAtLeast", "category": "cond", "title": "战斗人口 ≥",
+      "summary": "己方战斗单位（非农民、非建筑）人口总和大于等于阈值。",
+      "params": [
+        { "name": "value", "label": "阈值", "type": "expr", "required": true, "unit": "人口" }
+      ]
+    },
+    {
+      "id": "ownCountAtLeast", "category": "cond", "title": "己方单位数 ≥",
+      "summary": "己方某单位/建筑的数量大于等于阈值。",
+      "params": [
+        { "name": "unit", "label": "单位类型", "type": "unitType", "required": true, "example": "Terran_Marine" },
+        { "name": "value", "label": "阈值", "type": "expr", "required": true },
+        { "name": "includePending", "label": "含生产中", "type": "boolean", "required": false, "default": true }
+      ]
+    },
+    {
+      "id": "hasTech", "category": "cond", "title": "科技已完成",
+      "summary": "指定科技或升级已经研究完成。",
+      "params": [
+        { "name": "tech", "label": "科技/升级", "type": "techId", "required": true, "example": "Stim_Packs" }
+      ]
+    },
+    {
+      "id": "modeIs", "category": "cond", "title": "当前模式为",
+      "summary": "黑板上的当前模式等于指定值。",
+      "params": [
+        { "name": "mode", "label": "模式", "type": "enum", "required": true, "options": ["develop", "defend", "assist", "attack", "retreat"] }
+      ]
+    },
+    {
+      "id": "varAtLeast", "category": "cond", "title": "变量 ≥",
+      "summary": "黑板变量（数值）大于等于阈值。",
+      "params": [
+        { "name": "name", "label": "变量名", "type": "string", "required": true },
+        { "name": "value", "label": "阈值", "type": "number", "required": true }
+      ]
+    },
+    {
+      "id": "varEquals", "category": "cond", "title": "变量等于",
+      "summary": "黑板变量等于指定值。",
+      "params": [
+        { "name": "name", "label": "变量名", "type": "string", "required": true },
+        { "name": "value", "label": "值", "type": "scalar", "required": true }
+      ]
+    },
+    {
+      "id": "baseUnderAttack", "category": "cond", "title": "基地受袭",
+      "summary": "己方或盟友的基地类建筑在最近 N 秒内受过伤害（带毫秒级计时，N 秒后自动解除）。",
+      "params": [
+        { "name": "who", "label": "谁的基地", "type": "enum", "required": true, "options": ["self", "ally"] },
+        { "name": "withinSeconds", "label": "时间窗", "type": "number", "required": false, "default": 5, "min": 0.5, "unit": "秒" }
+      ]
+    },
+    {
+      "id": "threatAtLeast", "category": "cond", "title": "威胁等级 ≥",
+      "summary": "最近威胁等级达到指定级别（1=有敌情/侦察到敌军，2=己方或盟友部队受损，3=基地受袭）。",
+      "params": [
+        { "name": "level", "label": "等级", "type": "enum", "required": true, "options": [1, 2, 3] }
+      ]
+    },
+    {
+      "id": "enemyArmySupplyAtLeast", "category": "cond", "title": "可见敌方战斗人口 ≥",
+      "summary": "当前可见的敌方战斗单位人口总和大于等于阈值（视野外不计）。",
+      "params": [
+        { "name": "value", "label": "阈值", "type": "number", "required": true, "min": 0, "unit": "人口" }
+      ]
+    },
+    {
+      "id": "gameSecondsAtLeast", "category": "cond", "title": "游戏时间 ≥",
+      "summary": "开局后经过的秒数大于等于阈值。",
+      "params": [
+        { "name": "value", "label": "秒数", "type": "number", "required": true, "min": 0, "unit": "秒" }
+      ]
+    },
+    {
+      "id": "playerOrderIs", "category": "cond", "title": "玩家指令为",
+      "summary": "近期聊天解析出的玩家指令等于指定值（超时自动回 none；运行时未启用解析时恒为 none）。",
+      "params": [
+        { "name": "value", "label": "指令", "type": "enum", "required": true, "options": ["none", "attack", "defend", "follow", "hold"] }
+      ]
+    },
+
+    {
+      "id": "setMode", "category": "order", "title": "切换模式",
+      "summary": "设置黑板当前模式（影响生产树门控）。",
+      "params": [
+        { "name": "mode", "label": "模式", "type": "enum", "required": true, "options": ["develop", "defend", "assist", "attack", "retreat"] }
+      ]
+    },
+    {
+      "id": "setVar", "category": "order", "title": "设置变量",
+      "summary": "写入黑板变量。",
+      "params": [
+        { "name": "name", "label": "变量名", "type": "string", "required": true },
+        { "name": "value", "label": "值", "type": "scalar", "required": true }
+      ]
+    },
+    {
+      "id": "order", "category": "order", "title": "下达军事意图",
+      "summary": "设置持久的军事意图（Executor 每个 tick 按意图指挥部队）；kind=none 表示清除意图。",
+      "params": [
+        { "name": "kind", "label": "意图", "type": "enum", "required": true, "options": ["none", "attack", "defend", "assist", "follow", "retreat", "scout"] },
+        { "name": "target", "label": "目标", "type": "enum", "required": false, "options": ["selfBase", "allyBase", "enemyBase", "nearestEnemyBase", "player"] },
+        { "name": "minArmySupply", "label": "最低兵力(人口)", "type": "expr", "required": false, "description": "兵力不足时 Executor 暂缓执行该意图" }
+      ]
+    },
+
+    {
+      "id": "ensureSupply", "category": "prod", "title": "补人口",
+      "summary": "保证人口建筑足够：余量不足则造/升本族人口建筑；含在建与生产队列。",
+      "params": [
+        { "name": "buffer", "label": "余量", "type": "number", "required": false, "default": 2, "min": 0 },
+        { "name": "when", "label": "启用条件", "type": "cond", "required": false }
+      ]
+    },
+    {
+      "id": "trainWorker", "category": "prod", "title": "训练农民至",
+      "summary": "把农民数量补到目标值（含生产队列中的）。",
+      "params": [
+        { "name": "target", "label": "目标数量", "type": "expr", "required": true },
+        { "name": "when", "label": "启用条件", "type": "cond", "required": false }
+      ]
+    },
+    {
+      "id": "trainUnit", "category": "prod", "title": "训练单位至",
+      "summary": "把某单位数量补到目标值（含生产队列中的）。",
+      "params": [
+        { "name": "unit", "label": "单位类型", "type": "unitType", "required": true, "example": "Terran_Marine" },
+        { "name": "count", "label": "目标数量", "type": "expr", "required": true },
+        { "name": "when", "label": "启用条件", "type": "cond", "required": false }
+      ]
+    },
+    {
+      "id": "buildBuilding", "category": "prod", "title": "建造建筑至",
+      "summary": "把某建筑数量补到目标值（含在建中的）。",
+      "params": [
+        { "name": "building", "label": "建筑类型", "type": "unitType", "required": true, "example": "Terran_Barracks" },
+        { "name": "count", "label": "目标数量", "type": "expr", "required": false, "default": 1 },
+        { "name": "when", "label": "启用条件", "type": "cond", "required": false }
+      ]
+    },
+    {
+      "id": "ensureGas", "category": "prod", "title": "采气",
+      "summary": "保证有指定数量的气矿建筑，并给每个气矿分配 N 个采气农民。",
+      "params": [
+        { "name": "refineries", "label": "气矿数量", "type": "expr", "required": false, "default": 1 },
+        { "name": "workers", "label": "每个气矿农民数", "type": "number", "required": false, "default": 3, "min": 0 },
+        { "name": "when", "label": "启用条件", "type": "cond", "required": false }
+      ]
+    },
+    {
+      "id": "expand", "category": "prod", "title": "扩张基地至",
+      "summary": "当基地数量（含在建）低于目标且矿量达到门槛时，在分矿点开新基地。",
+      "params": [
+        { "name": "targetCount", "label": "目标基地数", "type": "expr", "required": false, "default": 2 },
+        { "name": "minMinerals", "label": "最低矿量", "type": "expr", "required": false, "default": 400 },
+        { "name": "when", "label": "启用条件", "type": "cond", "required": false }
+      ]
+    },
+    {
+      "id": "research", "category": "prod", "title": "研究科技",
+      "summary": "确保指定科技/升级已研究（完成或已在进行中）。",
+      "params": [
+        { "name": "tech", "label": "科技/升级", "type": "techId", "required": true, "example": "Stim_Packs" },
+        { "name": "when", "label": "启用条件", "type": "cond", "required": false }
+      ]
+    },
+
+    {
+      "id": "priority", "category": "ctrl", "title": "优先级",
+      "summary": "决策树：自上而下求值，第一条命中的分支执行后停止；生产树：返回第一个 DEMAND，其余跳过。",
+      "contexts": ["decision", "production"],
+      "params": [
+        { "name": "children", "label": "子节点", "type": "node[]", "required": true }
+      ]
+    },
+    {
+      "id": "if", "category": "ctrl", "title": "条件分支",
+      "summary": "条件为真走 then，否则走 else（else 可省略）。两种树均可用。",
+      "contexts": ["decision", "production"],
+      "params": [
+        { "name": "cond", "label": "条件", "type": "cond", "required": true },
+        { "name": "then", "label": "满足时", "type": "node[]", "required": true },
+        { "name": "else", "label": "否则", "type": "node[]", "required": false }
+      ]
+    },
+    {
+      "id": "seq", "category": "ctrl", "title": "顺序执行",
+      "summary": "仅决策树：依次执行全部子节点。",
+      "contexts": ["decision"],
+      "params": [
+        { "name": "children", "label": "子节点", "type": "node[]", "required": true }
+      ]
+    },
+    {
+      "id": "every", "category": "ctrl", "title": "每 N 帧",
+      "summary": "仅每 N 帧（全局帧号）才执行一次子节点，用于节流。",
+      "contexts": ["decision", "production"],
+      "params": [
+        { "name": "frames", "label": "间隔帧数", "type": "number", "required": true, "min": 1, "default": 12 },
+        { "name": "children", "label": "子节点", "type": "node[]", "required": true }
+      ]
+    },
+    {
+      "id": "cooldown", "category": "ctrl", "title": "冷却",
+      "summary": "距本节点上次执行不足 N 秒时跳过子节点（计时器按节点路径独立）。",
+      "contexts": ["decision", "production"],
+      "params": [
+        { "name": "seconds", "label": "冷却秒数", "type": "number", "required": true, "min": 0.1 },
+        { "name": "children", "label": "子节点", "type": "node[]", "required": true }
+      ]
+    }
+  ]
+}

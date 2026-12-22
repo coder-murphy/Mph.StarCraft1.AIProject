@@ -66,3 +66,30 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# ---- Murphy's SC AI Project ----
+# Local game client artifacts / official BWAPI package / backups (not part of the repo)
+/Runtime/
+/backup/
+/Versions/
+/bwapi-data/
+*.mpq
+*.scx
+*.scm
+*.rep
+*.log
+
+# Build outputs & IDE state
+MurphyAIModule/Release/
+MurphyAIModule/Debug/
+MurphyAIModule/Win32/
+MurphyAIModule/x64/
+MurphyAIModule/MurphyAIModule/
+.vs/
+*.vcxproj.user
+*.suo
+*.tlog
+*.idb
+*.ipdb
+*.iobj
+*.exp

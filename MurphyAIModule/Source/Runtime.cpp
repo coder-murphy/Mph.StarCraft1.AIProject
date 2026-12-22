@@ -1,0 +1,1796 @@
+#include "Runtime.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "Executor.h"
+
+namespace murphy
+{
+namespace
+{
+const char* kLogPath = "bwapi-data/write/murphy.log";
+const char* kErrPath = "bwapi-data/write/plan-errors.log";
+const char* kPlanDir = "bwapi-data/AI/plans/";
+const char* kDefaultPlan = "coop_terran";
+const double kPlayerOrderTtl = 60.0;
+
+const char* kWeightIds[Profile::DimCount] = {
+  "economy", "expansion", "tech", "army", "aggression", "defense", "support"
+};
+
+double clampWeight(double v)
+{
+  if (v < 0.0) return 0.0;
+  if (v > 100.0) return 100.0;
+  return v;
+}
+
+int weightIndex(const std::string& id)
+{
+  for (int i = 0; i < Profile::DimCount; ++i)
+  {
+    if (id == kWeightIds[i]) return i;
+  }
+  return -1;
+}
+
+std::string itos(size_t v)
+{
+  return std::to_string(static_cast<unsigned long long>(v));
+}
+
+std::string timeStamp()
+{
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
+  return std::string(buf);
+}
+
+void appendLog(const char* path, const std::string& msg)
+{
+  FILE* f = std::fopen(path, "a");
+  if (!f) return;
+  std::fprintf(f, "[%s] %s\n", timeStamp().c_str(), msg.c_str());
+  std::fclose(f);
+}
+
+bool readFileAll(const std::string& path, std::string& out)
+{
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) return false;
+  if (std::fseek(f, 0, SEEK_END) != 0) { std::fclose(f); return false; }
+  const long sz = std::ftell(f);
+  if (sz < 0) { std::fclose(f); return false; }
+  std::fseek(f, 0, SEEK_SET);
+  out.resize(static_cast<size_t>(sz));
+  size_t got = 0;
+  if (sz > 0) got = std::fread(&out[0], 1, static_cast<size_t>(sz), f);
+  std::fclose(f);
+  out.resize(got);
+  return true;
+}
+
+bool fileMtime(const std::string& path, unsigned long long& out)
+{
+  WIN32_FILE_ATTRIBUTE_DATA data;
+  if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &data)) return false;
+  out = (static_cast<unsigned long long>(data.ftLastWriteTime.dwHighDateTime) << 32) |
+        static_cast<unsigned long long>(data.ftLastWriteTime.dwLowDateTime);
+  return true;
+}
+
+std::string trim(const std::string& s)
+{
+  size_t a = 0;
+  const size_t n = s.size();
+  while (a < n && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+  size_t b = n;
+  while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+  return s.substr(a, b - a);
+}
+
+std::string toLowerAscii(const std::string& s)
+{
+  std::string r = s;
+  for (size_t i = 0; i < r.size(); ++i)
+  {
+    if (r[i] >= 'A' && r[i] <= 'Z') r[i] = static_cast<char>(r[i] - 'A' + 'a');
+  }
+  return r;
+}
+
+bool isCombatType(const BWAPI::UnitType& t)
+{
+  if (!t.isValid()) return false;
+  if (t == BWAPI::UnitTypes::Unknown || t == BWAPI::UnitTypes::None) return false;
+  if (t.isWorker() || t.isBuilding() || t.isAddon() || t.isBeacon() || t.isSpecialBuilding()) return false;
+  if (t.supplyRequired() <= 0) return false;
+  return true;
+}
+
+double tileDist(const BWAPI::TilePosition& a, const BWAPI::TilePosition& b)
+{
+  const double dx = static_cast<double>(a.x - b.x);
+  const double dy = static_cast<double>(a.y - b.y);
+  return std::sqrt(dx * dx + dy * dy);
+}
+
+bool scalarEquals(const Json& a, const Json& b)
+{
+  if (a.isBool() && b.isBool()) return a.asBool() == b.asBool();
+  if (a.isNumber() && b.isNumber()) return a.asNumber() == b.asNumber();
+  if (a.isString() && b.isString()) return a.asString() == b.asString();
+  return false;
+}
+
+int channelOfDemand(const Demand& d)
+{
+  switch (d.kind)
+  {
+    case DemandKind::TrainUnit:      return ChTrain;
+    case DemandKind::BuildStructure: return (d.placement == BuildPlacement::Expansion) ? ChExpand : ChBuild;
+    case DemandKind::Research:       return ChResearch;
+    case DemandKind::AssignGas:      return ChWorker;
+    default:                         return ChBuild;
+  }
+}
+
+const char* channelName(int ch)
+{
+  switch (ch)
+  {
+    case ChTrain:    return "train";
+    case ChBuild:    return "build";
+    case ChExpand:   return "expand";
+    case ChResearch: return "research";
+    case ChWorker:   return "worker";
+    default:         return "?";
+  }
+}
+
+// Chat keywords may arrive either as ASCII or as GBK-encoded Chinese (StarCraft ANSI chat).
+// The GBK bytes below are written as hex escapes to keep this source file ASCII-only.
+const char* kKwAttack[]  = { "attack", "go", "\xBD\xF8" "\xB9\xA5" };                              // GBK: jin gong
+const char* kKwDefend[]  = { "defend", "come back", "\xBB\xD8" "\xC0\xB4", "\xB7\xC0" "\xCA\xD8" }; // GBK: hui lai / fang shou
+const char* kKwFollow[]  = { "follow", "\xB8\xFA" "\xCE\xD2" };                                     // GBK: gen wo
+const char* kKwHold[]    = { "hold", "stop", "\xCD\xA3" };                                          // GBK: ting
+const char* kKwAssist[]  = { "assist", "help", "\xD0\xAD" "\xB7\xC0" };                             // GBK: xie fang
+
+template <size_t N>
+bool containsAny(const std::string& text, const char* const (&words)[N])
+{
+  for (size_t i = 0; i < N; ++i)
+  {
+    if (text.find(words[i]) != std::string::npos) return true;
+  }
+  return false;
+}
+}  // namespace
+
+// ---------------------------------------------------------------- Profile
+
+Profile::Profile()
+{
+  for (int i = 0; i < DimCount; ++i) w[i] = 50.0;
+}
+
+double Profile::get(const std::string& id) const
+{
+  const int i = weightIndex(id);
+  return (i >= 0) ? w[i] : 50.0;
+}
+
+// ---------------------------------------------------------------- PlayerState
+
+PlayerState::PlayerState()
+  : frame(0),
+    seconds(0.0),
+    minerals(0),
+    gas(0),
+    supplyUsed(0),
+    supplyTotal(0),
+    supplyLeft(0),
+    workers(0),
+    armySupply(0.0),
+    enemyArmySupplyVisible(0.0),
+    threatLevel(0),
+    lastDamagedSelf(-1e9),
+    lastDamagedAlly(-1e9),
+    lastDamagedAny(-1e9),
+    allyExists(false),
+    selfBase(BWAPI::TilePositions::None),
+    allyBase(BWAPI::TilePositions::None),
+    enemyBase(BWAPI::TilePositions::None),
+    allyPos(BWAPI::Positions::None),
+    allyPosValid(false),
+    mode("develop"),
+    playerOrder("none"),
+    playerOrderAt(-1e9),
+    mineralWorkers(0),
+    gasWorkers(0),
+    idleWorkers(0),
+    armyCenter(BWAPI::Positions::None),
+    armyCenterValid(false)
+{
+}
+
+// ---------------------------------------------------------------- Runtime lifecycle
+
+Runtime::Runtime()
+  : planValid_(false),
+    planPath_(std::string(kPlanDir) + kDefaultPlan + ".json"),
+    planMtime_(0ULL),
+    planMissingLogged_(false),
+    evalEvery_(12),
+    exec_(new Executor()),
+    firstTickLogged_(false)
+{
+  lastDemandLog_.clear();
+  expandCacheFrame_ = -100000;
+  expandCacheValid_ = false;
+  attackSweep_ = BWAPI::Positions::None;
+  attackSweepValid_ = false;
+  attackSearching_ = false;
+  snapshotCounter_ = 0;
+}
+
+Runtime::~Runtime()
+{
+  delete exec_;
+  exec_ = nullptr;
+}
+
+void Runtime::logLine(const std::string& msg)
+{
+  appendLog(kLogPath, msg);
+  recordEvent(msg);
+}
+
+// Pushes one timestamped line into the in-memory black-box ring buffer (no disk write here;
+// exportBlackBox() flushes it to blackbox.json). Used for the command trace & state events.
+void Runtime::recordEvent(const std::string& msg)
+{
+  const std::string line = "[" + timeStamp() + "] " + msg;
+  eventRing_.push_back(line);
+  if (eventRing_.size() > 200) eventRing_.erase(eventRing_.begin());
+}
+
+void Runtime::warnOnce(const std::string& key, const std::string& msg)
+{
+  if (warned_.insert(key).second)
+  {
+    appendLog(kErrPath, "warn: " + msg);
+  }
+}
+
+void Runtime::logOnce(const std::string& key, const std::string& msg)
+{
+  if (onceLogged_.insert(key).second) logLine(msg);
+}
+
+void Runtime::invalidateExpansionSites(int frame)
+{
+  expandCacheValid_ = false;
+  expandCacheFrame_ = frame;
+}
+
+void Runtime::blockBuildAttempt(const std::string& label, const BWAPI::TilePosition& tile, int frame)
+{
+  // prune expired entries
+  for (size_t i = 0; i < blockedTiles_.size(); )
+  {
+    if (blockedTiles_[i].untilFrame <= frame) blockedTiles_.erase(blockedTiles_.begin() + static_cast<std::ptrdiff_t>(i));
+    else ++i;
+  }
+  if (tile.isValid())
+  {
+    bool found = false;
+    for (size_t i = 0; i < blockedTiles_.size(); ++i)
+    {
+      if (tileDist(blockedTiles_[i].tile, tile) < 2.0) { blockedTiles_[i].untilFrame = frame + 240; found = true; break; }
+    }
+    if (!found)
+    {
+      BlockedTile bt;
+      bt.tile = tile;
+      bt.untilFrame = frame + 240;  // 10 seconds
+      blockedTiles_.push_back(bt);
+    }
+  }
+  if (!label.empty()) buildLabelCooldown_[label] = frame + 60;  // 2.5 seconds
+}
+
+bool Runtime::isTileBlocked(const BWAPI::TilePosition& tile) const
+{
+  for (size_t i = 0; i < blockedTiles_.size(); ++i)
+  {
+    if (blockedTiles_[i].untilFrame > bb_.frame && tileDist(blockedTiles_[i].tile, tile) < 2.0) return true;
+  }
+  return false;
+}
+
+bool Runtime::isBuildLabelCoolingDown(const std::string& label) const
+{
+  const std::map<std::string, int>::const_iterator it = buildLabelCooldown_.find(label);
+  return it != buildLabelCooldown_.end() && it->second > bb_.frame;
+}
+
+void Runtime::resetRuntime()
+{
+  plan_ = Json();
+  planValid_ = false;
+  planMtime_ = 0ULL;
+  planMissingLogged_ = false;
+  profile_ = Profile();
+  evalEvery_ = 12;
+  bb_ = PlayerState();
+  warned_.clear();
+  nodeLastRun_.clear();
+  lastHp_.clear();
+  onceLogged_.clear();
+  lastDemandLog_.clear();
+  firstTickLogged_ = false;
+  expandCacheFrame_ = -100000;
+  expandCacheValid_ = false;
+  attackSweep_ = BWAPI::Positions::None;
+  attackSweepValid_ = false;
+  attackSearching_ = false;
+  attackVisited_.clear();
+  pendingBuilds_.clear();
+  blockedTiles_.clear();
+  buildLabelCooldown_.clear();
+  snapshotCounter_ = 0;
+  eventRing_.clear();
+  for (int i = 0; i < ChCount; ++i) channelDebug[i] = ChannelDebug();
+  if (exec_) exec_->reset();
+}
+
+void Runtime::onStart()
+{
+  resetRuntime();
+  planPath_ = std::string(kPlanDir) + kDefaultPlan + ".json";
+  reloadPlanIfChanged();
+  if (exec_) exec_->reset();
+  if (planValid_)
+    BWAPI::Broodwar->sendText("[Murphy] plan loaded: %s", kDefaultPlan);
+  else
+    BWAPI::Broodwar->sendText("[Murphy] plan not loaded (see bwapi-data/write/plan-errors.log)");
+  tickPlan();
+}
+
+void Runtime::onFrame()
+{
+  if (!BWAPI::Broodwar->self()) return;
+  if (BWAPI::Broodwar->isReplay()) return;
+  if (exec_) exec_->tick(*this);
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  if (frame % evalEvery_ == 0) tickPlan();
+}
+
+void Runtime::onEnd(bool isWinner)
+{
+  logLine(std::string("game end, winner=") + (isWinner ? "yes" : "no"));
+  // Flush the final snapshot + black box on game end (post-mortem after a crash or disconnect).
+  exportStateSnapshot();
+  exportBlackBox();
+}
+
+void Runtime::onPlayerLeft(BWAPI::Player player)
+{
+  if (player)
+    logLine("player left: " + player->getName());
+}
+
+// ---------------------------------------------------------------- Plan loading
+
+bool Runtime::reloadPlanIfChanged()
+{
+  unsigned long long mt = 0ULL;
+  if (!fileMtime(planPath_, mt))
+  {
+    if (!planMissingLogged_)
+    {
+      planMissingLogged_ = true;
+      appendLog(kErrPath, "plan file not found: " + planPath_);
+    }
+    return false;
+  }
+  planMissingLogged_ = false;
+  if (mt == planMtime_) return false;
+  planMtime_ = mt;
+  return loadPlanFile();
+}
+
+bool Runtime::loadPlanFile()
+{
+  std::string text;
+  if (!readFileAll(planPath_, text))
+  {
+    appendLog(kErrPath, "cannot read plan file: " + planPath_);
+    return false;
+  }
+
+  std::string perr;
+  Json root = Json::parse(text, &perr);
+  if (!root.isObject())
+  {
+    appendLog(kErrPath, "invalid JSON in " + planPath_ + ": " + perr);
+    return false;
+  }
+  if (!root.has("meta") || !root.has("profile") || !root.has("decision") || !root.has("production"))
+  {
+    appendLog(kErrPath, "plan missing required section (meta/profile/decision/production): " + planPath_);
+    return false;
+  }
+  const Json& dec = root.get("decision");
+  const Json& prod = root.get("production");
+  if (!dec.isObject() || !dec.get("type").isString() || !prod.isObject() || !prod.get("type").isString())
+  {
+    appendLog(kErrPath, "plan decision/production must be objects with string 'type': " + planPath_);
+    return false;
+  }
+
+  // Commit the new plan only after basic validation succeeded.
+  plan_ = root;
+  const Json& pf = plan_.get("profile");
+  for (int i = 0; i < Profile::DimCount; ++i)
+  {
+    const Json& v = pf.get(kWeightIds[i]);
+    profile_.w[i] = v.isNumber() ? clampWeight(v.asNumber()) : 50.0;
+  }
+  int ev = plan_.get("meta").get("evalEveryFrames").asInt(12);
+  if (ev < 1) ev = 12;
+  if (ev > 240) ev = 240;
+  evalEvery_ = ev;
+  planValid_ = true;
+  nodeLastRun_.clear();
+
+  std::string planName = plan_.get("meta").get("name").asString();
+  logLine("plan loaded: " + planPath_ + " (name=" + planName + ", evalEvery=" + std::to_string(ev) + ")");
+  return true;
+}
+
+// ---------------------------------------------------------------- PlayerState sampling
+
+void Runtime::sample()
+{
+  PlayerState& b = bb_;
+  b.frame = BWAPI::Broodwar->getFrameCount();
+  b.seconds = static_cast<double>(b.frame) / 24.0;
+
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+
+  b.minerals = self->minerals();
+  b.gas = self->gas();
+  b.supplyUsed = self->supplyUsed();
+  b.supplyTotal = self->supplyTotal();
+  b.supplyLeft = b.supplyTotal - b.supplyUsed;
+
+  // ---- rebuild snapshot collections ----
+  b.allCount.clear();
+  b.doneCount.clear();
+  b.techDone.clear();
+  b.upgradeDone.clear();
+  b.researchingTechs.clear();
+  b.upgradingUpgrades.clear();
+  b.combatUnits.clear();
+  b.unfinishedBuildings.clear();
+  b.armyCenter = BWAPI::Positions::None;
+  b.armyCenterValid = false;
+  b.visibleEnemyPos.clear();
+
+  int mineralWorkers = 0, gasWorkers = 0, idleWorkers = 0;
+  double sx = 0.0, sy = 0.0;
+  std::map<int, int> hpNow;
+
+  // ---- own units: counts, pending queues, tech, workers, combat, damage ----
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists()) continue;
+    const BWAPI::UnitType t = u->getType();
+    b.allCount[t.getID()] += 1;
+    if (u->isCompleted()) b.doneCount[t.getID()] += 1;
+    else if (t.isBuilding()) b.unfinishedBuildings.push_back(u);
+
+    const BWAPI::UnitType::list q = u->getTrainingQueue();
+    for (BWAPI::UnitType::list::const_iterator it = q.begin(); it != q.end(); ++it)
+    {
+      if (it->isValid() && *it != BWAPI::UnitTypes::None && *it != BWAPI::UnitTypes::Unknown)
+        b.allCount[it->getID()] += 1;
+    }
+    if (t == BWAPI::UnitTypes::Zerg_Egg)
+    {
+      const BWAPI::UnitType bt = u->getBuildType();
+      if (bt.isValid() && bt != BWAPI::UnitTypes::None && bt != BWAPI::UnitTypes::Unknown)
+        b.allCount[bt.getID()] += 1;
+    }
+
+    const BWAPI::TechType rtech = u->getTech();
+    if (rtech != BWAPI::TechTypes::None && rtech != BWAPI::TechTypes::Unknown) b.researchingTechs.insert(rtech.getID());
+    const BWAPI::UpgradeType rupg = u->getUpgrade();
+    if (rupg != BWAPI::UpgradeTypes::None && rupg != BWAPI::UpgradeTypes::Unknown) b.upgradingUpgrades.insert(rupg.getID());
+
+    if (t.isWorker())
+    {
+      if (u->isGatheringGas() || u->isCarryingGas()) ++gasWorkers;
+      else if (u->isGatheringMinerals() || u->isCarryingMinerals()) ++mineralWorkers;
+      if (u->isIdle() && !u->isConstructing()) ++idleWorkers;
+    }
+
+    if (isCombatType(t) && u->isCompleted())
+    {
+      b.combatUnits.push_back(u);
+      const BWAPI::Position p = u->getPosition();
+      sx += static_cast<double>(p.x);
+      sy += static_cast<double>(p.y);
+    }
+
+    const int id = u->getID();
+    const int hp = u->getHitPoints() + u->getShields();
+    const std::map<int, int>::iterator it = lastHp_.find(id);
+    if (it != lastHp_.end() && hp < it->second)
+    {
+      b.lastDamagedAny = b.seconds;
+      if (t.isResourceDepot()) b.lastDamagedSelf = b.seconds;
+    }
+    hpNow[id] = hp;
+  }
+
+  b.mineralWorkers = mineralWorkers;
+  b.gasWorkers = gasWorkers;
+  b.idleWorkers = idleWorkers;
+  b.workers = b.countAll(self->getRace().getWorker());
+
+  if (!b.combatUnits.empty())
+  {
+    b.armyCenter = BWAPI::Position(static_cast<int>(sx / static_cast<double>(b.combatUnits.size())),
+                                  static_cast<int>(sy / static_cast<double>(b.combatUnits.size())));
+    b.armyCenterValid = b.armyCenter.isValid();
+  }
+
+  double army = 0.0;
+  for (size_t i = 0; i < b.combatUnits.size(); ++i)
+    army += static_cast<double>(b.combatUnits[i]->getType().supplyRequired());
+  b.armySupply = army;
+
+  // completed techs / upgrades (bounded id ranges)
+  for (int i = 0; i < BWAPI::TechTypes::Enum::MAX; ++i)
+  {
+    const BWAPI::TechType tt(i);
+    if (tt == BWAPI::TechTypes::None || tt == BWAPI::TechTypes::Unknown) continue;
+    if (self->hasResearched(tt)) b.techDone.insert(i);
+  }
+  for (int i = 0; i < BWAPI::UpgradeTypes::Enum::MAX; ++i)
+  {
+    const BWAPI::UpgradeType uu(i);
+    if (uu == BWAPI::UpgradeTypes::None || uu == BWAPI::UpgradeTypes::Unknown) continue;
+    if (self->getUpgradeLevel(uu) > 0) b.upgradeDone.insert(i);
+  }
+
+  // ---- ally ----
+  b.allyExists = false;
+  b.allyPosValid = false;
+  b.allyBase = BWAPI::TilePositions::None;
+  for (BWAPI::Player p : BWAPI::Broodwar->allies())
+  {
+    if (!p || p->isObserver() || p->isDefeated()) continue;
+    b.allyExists = true;
+    b.allyBase = p->getStartLocation();
+
+    double asx = 0.0, asy = 0.0;
+    int an = 0;
+    for (auto& u : p->getUnits())
+    {
+      if (!u || !u->exists()) continue;
+      const BWAPI::UnitType t = u->getType();
+      const int id = u->getID();
+      const int hp = u->getHitPoints() + u->getShields();
+      const std::map<int, int>::iterator it = lastHp_.find(id);
+      if (it != lastHp_.end() && hp < it->second)
+      {
+        b.lastDamagedAny = b.seconds;
+        if (t.isResourceDepot()) b.lastDamagedAlly = b.seconds;
+      }
+      hpNow[id] = hp;
+      if (isCombatType(t) && u->isCompleted())
+      {
+        const BWAPI::Position pos = u->getPosition();
+        asx += static_cast<double>(pos.x);
+        asy += static_cast<double>(pos.y);
+        ++an;
+      }
+    }
+    if (an > 0)
+    {
+      b.allyPos = BWAPI::Position(static_cast<int>(asx / an), static_cast<int>(asy / an));
+      b.allyPosValid = b.allyPos.isValid();
+    }
+    break;  // only the first ally is tracked
+  }
+  lastHp_.swap(hpNow);
+
+  if (b.allyExists && !b.allyPosValid && b.allyBase.isValid())
+  {
+    BWAPI::Position p(b.allyBase);
+    p.x += 64;
+    p.y += 48;
+    if (p.isValid())
+    {
+      b.allyPos = p;
+      b.allyPosValid = true;
+    }
+  }
+
+  // ---- visible enemies ----
+  double enemySupply = 0.0;
+  for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+  {
+    if (!e || e->isDefeated()) continue;
+    for (auto& u : e->getUnits())
+    {
+      if (!u || !u->exists()) continue;
+      const BWAPI::UnitType t = u->getType();
+      if (t.isBeacon() || t.isSpecialBuilding()) continue;
+      b.visibleEnemyPos.push_back(u->getPosition());
+      if (isCombatType(t)) enemySupply += static_cast<double>(t.supplyRequired());
+    }
+  }
+  b.enemyArmySupplyVisible = enemySupply;
+
+  // ---- base positions ----
+  b.selfBase = self->getStartLocation();
+  if (!b.selfBase.isValid())
+  {
+    for (auto& u : self->getUnits())
+    {
+      if (u && u->exists() && u->getType().isResourceDepot())
+      {
+        b.selfBase = u->getTilePosition();
+        break;
+      }
+    }
+  }
+
+  b.enemyBase = BWAPI::TilePositions::None;
+  if (BWAPI::Player enemy = BWAPI::Broodwar->enemy())
+  {
+    const BWAPI::TilePosition tp = enemy->getStartLocation();
+    if (tp.isValid()) b.enemyBase = tp;
+  }
+  if (!b.enemyBase.isValid() && b.selfBase.isValid())
+  {
+    double best = 1e18;
+    const BWAPI::TilePosition::list& starts = BWAPI::Broodwar->getStartLocations();
+    for (BWAPI::TilePosition::list::const_iterator it = starts.begin(); it != starts.end(); ++it)
+    {
+      const BWAPI::TilePosition& tp = *it;
+      if (!tp.isValid()) continue;
+      if (tileDist(tp, b.selfBase) < 12.0) continue;
+      if (b.allyExists && b.allyBase.isValid() && tileDist(tp, b.allyBase) < 12.0) continue;
+      const double d = tileDist(tp, b.selfBase);
+      if (d < best) { best = d; b.enemyBase = tp; }
+    }
+  }
+
+  // ---- static map data (sampled once per game) ----
+  if (b.allStartLocations.empty())
+  {
+    const BWAPI::TilePosition::list& starts = BWAPI::Broodwar->getStartLocations();
+    for (BWAPI::TilePosition::list::const_iterator it = starts.begin(); it != starts.end(); ++it)
+    {
+      if (it->isValid()) b.allStartLocations.push_back(*it);
+    }
+  }
+  if (b.mineralSpots.empty())
+  {
+    const BWAPI::Unitset& mins = BWAPI::Broodwar->getStaticMinerals();
+    for (auto& m : mins)
+    {
+      if (!m || !m->exists()) continue;
+      PlayerState::MineralSpot sp;
+      sp.tile = m->getTilePosition();
+      sp.pos = m->getPosition();
+      if (sp.tile.isValid()) b.mineralSpots.push_back(sp);
+    }
+  }
+
+  // ---- reconcile pending (dispatched but not yet started) construction orders ----
+  for (size_t i = 0; i < pendingBuilds_.size(); )
+  {
+    const PendingBuild& pb = pendingBuilds_[i];
+    bool started = false;
+    // 1) a structure of the reserved type is now under construction near the tile -> started.
+    //    (Ignore already-completed buildings of the same type: a neighbouring finished building
+    //    must not swallow a fresh reservation before its worker arrives.)
+    for (auto& u : self->getUnits())
+    {
+      if (!u || !u->exists()) continue;
+      if (u->getType() != pb.type) continue;
+      if (u->isCompleted()) continue;
+      if (tileDist(u->getTilePosition(), pb.tile) <= 3.0) { started = true; break; }
+    }
+    bool canceled = false;
+    // 2) worker died, became idle (order canceled / spot occupied), or timed out
+    if (!started)
+    {
+      BWAPI::Unit w = nullptr;
+      for (auto& u : self->getUnits())
+      {
+        if (u && u->exists() && u->getID() == pb.workerId) { w = u; break; }
+      }
+      if (!w) canceled = true;
+      else if (w->isIdle() && !w->isConstructing()) canceled = true;
+      else if (w->isGatheringMinerals() || w->isGatheringGas() || w->isCarryingMinerals() || w->isCarryingGas())
+        canceled = true;  // worker was pulled back to mining: the build order is gone
+      else if (w->isConstructing()) canceled = true;  // building something else while our site never appeared
+      else if (b.frame - pb.startFrame > 24 * 60) canceled = true;  // 60s timeout
+    }
+    if (started || canceled)
+    {
+      if (canceled)
+      {
+        // Failed to start (e.g. the spot got occupied): blacklist that tile & cool the demand.
+        blockBuildAttempt(pb.label, pb.tile, b.frame);
+        if (pb.tile.isValid())
+          logLine("exec: construction at (" + std::to_string(pb.tile.x) + "," + std::to_string(pb.tile.y) +
+                  ") was canceled, tile blacklisted for 10s");
+      }
+      pendingBuilds_.erase(pendingBuilds_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    else ++i;
+  }
+
+  // ---- threat level ----
+  int tl = 0;
+  if (b.seconds - b.lastDamagedSelf <= 5.0 || b.seconds - b.lastDamagedAlly <= 5.0) tl = 3;
+  else if (b.seconds - b.lastDamagedAny <= 3.0) tl = 2;
+  else if (!b.visibleEnemyPos.empty()) tl = 1;
+  b.threatLevel = tl;
+
+  // ---- expansion candidate sites (cached ~7s) ----
+  refreshExpansionSites();
+}
+
+namespace
+{
+BWAPI::Position tileCenterPos(const BWAPI::TilePosition& tp, int wTiles, int hTiles)
+{
+  BWAPI::Position p(tp);
+  p.x += (wTiles * 32) / 2;
+  p.y += (hTiles * 32) / 2;
+  return p;
+}
+}  // namespace
+
+// Recomputes bb_.expansionSites (validated free expansion sites, nearest to main first).
+// Runs at most once every 168 frames (~7s) or when invalidated by Executor after a build attempt.
+void Runtime::refreshExpansionSites()
+{
+  const int kExpandRecheckFrames = 168;
+  PlayerState& b = bb_;
+  if (expandCacheValid_ && b.frame - expandCacheFrame_ < kExpandRecheckFrames) return;
+
+  expandCacheFrame_ = b.frame;
+  expandCacheValid_ = true;
+  b.expansionSites.clear();
+
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+  const BWAPI::UnitType depotType = self->getRace().getResourceDepot();
+  if (!depotType.isValid() || depotType == BWAPI::UnitTypes::Unknown) return;
+  const BWAPI::TilePosition mainBase = b.selfBase.isValid() ? b.selfBase : self->getStartLocation();
+  if (!mainBase.isValid()) return;
+
+  std::vector<BWAPI::TilePosition> depots;
+  for (auto& u : self->getUnits())
+  {
+    if (u && u->exists() && u->getType().isResourceDepot()) depots.push_back(u->getTilePosition());
+  }
+  std::vector<BWAPI::TilePosition> geysers;
+  {
+    const BWAPI::Unitset& gs = BWAPI::Broodwar->getStaticGeysers();
+    for (auto& g : gs)
+      if (g && g->exists() && g->getTilePosition().isValid()) geysers.push_back(g->getTilePosition());
+  }
+
+  std::vector<BWAPI::TilePosition> consumed;
+  auto tryAdd = [&](const BWAPI::TilePosition& desired)
+  {
+    if (b.expansionSites.size() >= 4) return;
+    if (!desired.isValid()) return;
+    // Try a few anchor points around the desired position; keep the first candidate whose
+    // whole footprint is actually free (terrain + no unit standing on it).
+    BWAPI::TilePosition build = BWAPI::TilePositions::None;
+    {
+      static const int kAnchors[5][2] = {{0, 0}, {4, 0}, {-4, 0}, {0, 4}, {0, -4}};
+      for (int a = 0; a < 5 && !build.isValid(); ++a)
+      {
+        const BWAPI::TilePosition want(desired.x + kAnchors[a][0], desired.y + kAnchors[a][1]);
+        if (want.x < 2 || want.y < 2) continue;
+        const BWAPI::TilePosition c = BWAPI::Broodwar->getBuildLocation(depotType, want, a == 0 ? 14 : 8);
+        if (!c.isValid()) continue;
+        if (!isFootprintFree(c, depotType, false)) continue;
+        build = c;
+      }
+    }
+    if (!build.isValid()) return;
+    const double dMain = tileDist(build, mainBase);
+    if (dMain < 11.0) return;
+    if (b.allyExists && b.allyBase.isValid() && tileDist(build, b.allyBase) < 10.0) return;
+    if (b.enemyBase.isValid() && tileDist(build, b.enemyBase) < 12.0) return;
+    for (size_t i = 0; i < depots.size(); ++i)
+      if (tileDist(depots[i], build) < 9.0) return;
+    for (size_t i = 0; i < consumed.size(); ++i)
+      if (tileDist(consumed[i], build) < 6.0) return;
+    if (!BWAPI::Broodwar->canBuildHere(build, depotType)) return;
+    consumed.push_back(build);
+
+    PlayerState::ExpansionSite site;
+    site.tile = build;
+    site.pos = tileCenterPos(build, 4, 3);
+    site.distFromMain = dMain;
+    site.mineralsNear = 0;
+    site.gasNear = 0;
+    for (size_t i = 0; i < b.mineralSpots.size(); ++i)
+      if (tileDist(b.mineralSpots[i].tile, build) <= 8.0) ++site.mineralsNear;
+    for (size_t i = 0; i < geysers.size(); ++i)
+      if (tileDist(geysers[i], build) <= 10.0) ++site.gasNear;
+    b.expansionSites.push_back(site);
+  };
+
+  // 1) free start locations (other bases on multi-start maps)
+  for (size_t i = 0; i < b.allStartLocations.size(); ++i)
+  {
+    const BWAPI::TilePosition& tp = b.allStartLocations[i];
+    if (tileDist(tp, mainBase) < 12.0) continue;
+    if (b.allyExists && b.allyBase.isValid() && tileDist(tp, b.allyBase) < 12.0) continue;
+    if (b.enemyBase.isValid() && tileDist(tp, b.enemyBase) < 12.0) continue;
+    tryAdd(tp);
+  }
+  // 2) mineral clusters away from main / ally / enemy bases, nearest first
+  if (b.expansionSites.size() < 4)
+  {
+    std::vector<PlayerState::MineralSpot> cands;
+    for (size_t i = 0; i < b.mineralSpots.size(); ++i)
+    {
+      const PlayerState::MineralSpot& ms = b.mineralSpots[i];
+      const double dMain = tileDist(ms.tile, mainBase);
+      if (dMain < 11.0 || dMain > 48.0) continue;
+      if (b.allyExists && b.allyBase.isValid() && tileDist(ms.tile, b.allyBase) < 12.0) continue;
+      if (b.enemyBase.isValid() && tileDist(ms.tile, b.enemyBase) < 14.0) continue;
+      bool nearDepot = false;
+      for (size_t k = 0; k < depots.size(); ++k)
+        if (tileDist(depots[k], ms.tile) < 9.0) { nearDepot = true; break; }
+      if (nearDepot) continue;
+      cands.push_back(ms);
+    }
+    std::sort(cands.begin(), cands.end(), [&](const PlayerState::MineralSpot& a, const PlayerState::MineralSpot& c)
+    {
+      return tileDist(a.tile, mainBase) < tileDist(c.tile, mainBase);
+    });
+    for (size_t i = 0; i < cands.size() && i < 24 && b.expansionSites.size() < 4; ++i)
+      tryAdd(cands[i].tile);
+  }
+
+  std::sort(b.expansionSites.begin(), b.expansionSites.end(),
+            [](const PlayerState::ExpansionSite& a, const PlayerState::ExpansionSite& c)
+            { return a.distFromMain < c.distFromMain; });
+}
+
+namespace
+{
+std::string jsonEsc(const std::string& v)
+{
+  std::string r;
+  r.reserve(v.size() + 8);
+  for (size_t i = 0; i < v.size(); ++i)
+  {
+    const char c = v[i];
+    if (c == '"' || c == '\\') { r.push_back('\\'); r.push_back(c); }
+    else if (c == '\n') r += "\\n";
+    else if (c == '\r') { /* skip */ }
+    else if (static_cast<unsigned char>(c) < 0x20)
+    {
+      char buf[8];
+      std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned char>(c));
+      r += buf;
+    }
+    else r.push_back(c);
+  }
+  return r;
+}
+}  // namespace
+
+// Writes a JSON snapshot of the read-only state for GUI / debugging (bwapi-data/write/state.json).
+// Since 2026-12-22 it also carries the unit census, tech/upgrade progress, unfinished buildings,
+// pending construction reservations, blacklisted tiles and per-channel executor state.
+void Runtime::exportStateSnapshot()
+{
+  const PlayerState& b = bb_;
+  std::string s;
+  s.reserve(4096);
+  s += "{\n";
+  s += "  \"frame\": " + std::to_string(b.frame) + ",\n";
+  s += "  \"seconds\": " + std::to_string(static_cast<int>(b.seconds)) + ",\n";
+  s += "  \"minerals\": " + std::to_string(b.minerals) + ",\n";
+  s += "  \"gas\": " + std::to_string(b.gas) + ",\n";
+  s += "  \"supplyUsed\": " + std::to_string(b.supplyUsed) + ",\n";
+  s += "  \"supplyTotal\": " + std::to_string(b.supplyTotal) + ",\n";
+  s += "  \"workers\": " + std::to_string(b.workers) + ",\n";
+  s += "  \"mineralWorkers\": " + std::to_string(b.mineralWorkers) + ",\n";
+  s += "  \"gasWorkers\": " + std::to_string(b.gasWorkers) + ",\n";
+  s += "  \"idleWorkers\": " + std::to_string(b.idleWorkers) + ",\n";
+  s += "  \"armySupply\": " + std::to_string(static_cast<int>(b.armySupply)) + ",\n";
+  s += "  \"enemyArmySupplyVisible\": " + std::to_string(static_cast<int>(b.enemyArmySupplyVisible)) + ",\n";
+  s += std::string("  \"mode\": \"") + b.mode + "\",\n";
+  s += std::string("  \"order\": \"") + b.order.kind + "\",\n";
+  s += "  \"armyCenter\": ";
+  if (b.armyCenterValid)
+    s += "[" + std::to_string(b.armyCenter.x) + ", " + std::to_string(b.armyCenter.y) + "],\n";
+  else
+    s += "null,\n";
+  s += "  \"expansionSites\": [";
+  for (size_t i = 0; i < b.expansionSites.size(); ++i)
+  {
+    const PlayerState::ExpansionSite& e = b.expansionSites[i];
+    if (i) s += ", ";
+    s += "{\"x\": " + std::to_string(e.tile.x) + ", \"y\": " + std::to_string(e.tile.y) +
+         ", \"minerals\": " + std::to_string(e.mineralsNear) + ", \"gas\": " + std::to_string(e.gasNear) +
+         ", \"dist\": " + std::to_string(static_cast<int>(e.distFromMain)) + "}";
+  }
+  s += "],\n";
+  s += "  \"visibleEnemies\": " + std::to_string(b.visibleEnemyPos.size()) + ",\n";
+  s += "  \"threatLevel\": " + std::to_string(b.threatLevel) + ",\n";
+
+  // owned unit census: type -> count (completed + under construction + training queue)
+  s += "  \"units\": {";
+  {
+    bool first = true;
+    for (std::map<int, int>::const_iterator it = b.allCount.begin(); it != b.allCount.end(); ++it)
+    {
+      if (!first) s += ", ";
+      first = false;
+      s += "\"" + BWAPI::UnitType(it->first).getName() + "\": " + std::to_string(it->second);
+    }
+  }
+  s += "},\n";
+
+  // completed techs / upgrades and what is being researched right now
+  s += "  \"techs\": [";
+  {
+    bool first = true;
+    for (std::set<int>::const_iterator it = b.techDone.begin(); it != b.techDone.end(); ++it)
+    {
+      if (!first) s += ", ";
+      first = false;
+      s += "\"" + BWAPI::TechType(*it).getName() + "\"";
+    }
+  }
+  s += "],\n";
+  s += "  \"upgrades\": [";
+  {
+    bool first = true;
+    for (std::set<int>::const_iterator it = b.upgradeDone.begin(); it != b.upgradeDone.end(); ++it)
+    {
+      if (!first) s += ", ";
+      first = false;
+      s += "\"" + BWAPI::UpgradeType(*it).getName() + "\"";
+    }
+  }
+  s += "],\n";
+  s += "  \"researching\": [";
+  {
+    bool first = true;
+    for (std::set<int>::const_iterator it = b.researchingTechs.begin(); it != b.researchingTechs.end(); ++it)
+    {
+      if (!first) s += ", ";
+      first = false;
+      s += "\"" + BWAPI::TechType(*it).getName() + "\"";
+    }
+  }
+  s += "],\n";
+  s += "  \"upgrading\": [";
+  {
+    bool first = true;
+    for (std::set<int>::const_iterator it = b.upgradingUpgrades.begin(); it != b.upgradingUpgrades.end(); ++it)
+    {
+      if (!first) s += ", ";
+      first = false;
+      s += "\"" + BWAPI::UpgradeType(*it).getName() + "\"";
+    }
+  }
+  s += "],\n";
+
+  // own incomplete buildings (builder=true means an SCV/Probe is actively constructing it)
+  s += "  \"unfinished\": [";
+  {
+    bool first = true;
+    for (size_t i = 0; i < b.unfinishedBuildings.size(); ++i)
+    {
+      BWAPI::Unit u = b.unfinishedBuildings[i];
+      if (!u || !u->exists()) continue;
+      const BWAPI::Unit bu = u->getBuildUnit();
+      const bool buildingNow = bu && bu->exists() && bu->isConstructing();
+      const int maxHp = u->getType().maxHitPoints();
+      const int hpPct = (maxHp > 0) ? (u->getHitPoints() * 100 / maxHp) : 0;
+      if (!first) s += ", ";
+      first = false;
+      s += "{\"type\": \"" + u->getType().getName() + "\", \"x\": " + std::to_string(u->getTilePosition().x) +
+           ", \"y\": " + std::to_string(u->getTilePosition().y) +
+           ", \"hp\": " + std::to_string(hpPct) +
+           ", \"builder\": " + (buildingNow ? "true" : "false") + "}";
+    }
+  }
+  s += "],\n";
+
+  // workers dispatched to a construction site that does not exist yet
+  s += "  \"pendingBuilds\": [";
+  for (size_t i = 0; i < pendingBuilds_.size(); ++i)
+  {
+    const PendingBuild& pb = pendingBuilds_[i];
+    if (i) s += ", ";
+    s += "{\"type\": \"" + pb.type.getName() + "\", \"x\": " + std::to_string(pb.tile.x) +
+         ", \"y\": " + std::to_string(pb.tile.y) + ", \"label\": \"" + pb.label + "\"}";
+  }
+  s += "],\n";
+
+  // tile blacklist (recently failed placements)
+  s += "  \"blockedTiles\": [";
+  for (size_t i = 0; i < blockedTiles_.size(); ++i)
+  {
+    if (i) s += ", ";
+    s += "{\"x\": " + std::to_string(blockedTiles_[i].tile.x) + ", \"y\": " + std::to_string(blockedTiles_[i].tile.y) +
+         ", \"untilFrame\": " + std::to_string(blockedTiles_[i].untilFrame) + "}";
+  }
+  s += "],\n";
+
+  // executor channels: in-flight demand + frames until the next retry
+  s += "  \"channels\": {";
+  for (int ch = 0; ch < ChCount; ++ch)
+  {
+    if (ch) s += ", ";
+    s += std::string("\"") + channelName(ch) + "\": ";
+    if (channelDebug[ch].active)
+    {
+      int retry = channelDebug[ch].nextFrame - b.frame;
+      if (retry < 0) retry = 0;
+      s += "{\"label\": \"" + channelDebug[ch].label + "\", \"retryInFrames\": " + std::to_string(retry) + "}";
+    }
+    else
+    {
+      s += "null";
+    }
+  }
+  s += "}\n";
+  s += "}\n";
+
+  FILE* f = std::fopen("bwapi-data/write/state.json", "wb");
+  if (!f) return;
+  std::fwrite(s.c_str(), 1, s.size(), f);
+  std::fclose(f);
+}
+
+// Writes the black box: the last 200 events (murphy.log lines + command trace) with timestamps.
+void Runtime::exportBlackBox()
+{
+  std::string s;
+  s.reserve(8192);
+  s += "{\n";
+  s += "  \"time\": \"" + timeStamp() + "\",\n";
+  s += "  \"frame\": " + std::to_string(bb_.frame) + ",\n";
+  s += "  \"seconds\": " + std::to_string(static_cast<int>(bb_.seconds)) + ",\n";
+  s += "  \"minerals\": " + std::to_string(bb_.minerals) + ",\n";
+  s += "  \"gas\": " + std::to_string(bb_.gas) + ",\n";
+  s += "  \"supplyUsed\": " + std::to_string(bb_.supplyUsed) + ",\n";
+  s += "  \"supplyTotal\": " + std::to_string(bb_.supplyTotal) + ",\n";
+  s += std::string("  \"mode\": \"") + bb_.mode + "\",\n";
+  s += std::string("  \"order\": \"") + bb_.order.kind + "\",\n";
+  s += "  \"events\": [\n";
+  for (size_t i = 0; i < eventRing_.size(); ++i)
+  {
+    s += "    \"" + jsonEsc(eventRing_[i]) + "\"";
+    if (i + 1 < eventRing_.size()) s += ",";
+    s += "\n";
+  }
+  s += "  ]\n";
+  s += "}\n";
+  FILE* f = std::fopen("bwapi-data/write/blackbox.json", "wb");
+  if (!f) return;
+  std::fwrite(s.c_str(), 1, s.size(), f);
+  std::fclose(f);
+}
+
+// ---------------------------------------------------------------- Type helpers
+
+BWAPI::UnitType Runtime::resolveUnitTypeSafe(const std::string& name) const
+{
+  if (name.empty()) return BWAPI::UnitTypes::Unknown;
+  return BWAPI::UnitType::getType(name);
+}
+
+int Runtime::countOwn(BWAPI::UnitType type, bool includePending)
+{
+  if (!type.isValid() || type == BWAPI::UnitTypes::Unknown || type == BWAPI::UnitTypes::None) return 0;
+  int n = includePending ? bb_.countAll(type) : bb_.countDone(type);
+  if (includePending)
+  {
+    // Buildings dispatched to a worker but not yet started (the worker is still walking to the
+    // site) do not exist as game units yet; count the reservations so no second worker is sent.
+    for (size_t i = 0; i < pendingBuilds_.size(); ++i)
+      if (pendingBuilds_[i].type == type) ++n;
+  }
+  return n;
+}
+
+// Strict placement check: bounds, buildable terrain, canBuildHere (resources / existing
+// buildings / creep) and an explicit scan for ANY ground unit standing on a footprint tile.
+// For a refinery the vespene geyser unit itself is allowed on the footprint.
+bool Runtime::isFootprintFree(const BWAPI::TilePosition& tile, BWAPI::UnitType type, bool isRefinery) const
+{
+  if (!tile.isValid() || !type.isValid()) return false;
+  const int w = type.tileWidth();
+  const int h = type.tileHeight();
+  if (w <= 0 || h <= 0) return false;
+  const int mw = BWAPI::Broodwar->mapWidth();
+  const int mh = BWAPI::Broodwar->mapHeight();
+  if (tile.x < 1 || tile.y < 1 || tile.x + w >= mw || tile.y + h >= mh) return false;
+  if (!isRefinery && !BWAPI::Broodwar->canBuildHere(tile, type, nullptr, false)) return false;
+  bool geyserFound = false;
+  for (int dy = 0; dy < h; ++dy)
+  {
+    for (int dx = 0; dx < w; ++dx)
+    {
+      const BWAPI::TilePosition t(tile.x + dx, tile.y + dy);
+      bool hasGeyser = false;
+      const BWAPI::Unitset us = BWAPI::Broodwar->getUnitsOnTile(t);
+      for (auto& u : us)
+      {
+        if (!u || !u->exists()) continue;
+        const BWAPI::UnitType ut = u->getType();
+        if (ut.isFlyer()) continue;
+        if (isRefinery && ut == BWAPI::UnitTypes::Resource_Vespene_Geyser) { hasGeyser = true; continue; }
+        return false;  // building, mineral field, worker, any ground unit blocks the tile
+      }
+      if (hasGeyser) geyserFound = true;
+      if (!(isRefinery && hasGeyser) && !BWAPI::Broodwar->isBuildable(t, false)) return false;
+    }
+  }
+  if (isRefinery && !geyserFound) return false;
+  return true;
+}
+
+bool Runtime::prereqsMet(BWAPI::UnitType type)
+{
+  if (!type.isValid() || type == BWAPI::UnitTypes::Unknown) return false;
+
+  const std::map<BWAPI::UnitType, int>& req = type.requiredUnits();
+  for (std::map<BWAPI::UnitType, int>::const_iterator it = req.begin(); it != req.end(); ++it)
+  {
+    if (it->first == BWAPI::UnitTypes::None || !it->first.isValid()) continue;
+    if (bb_.countDone(it->first) < it->second) return false;
+  }
+  const BWAPI::TechType rt = type.requiredTech();
+  if (rt != BWAPI::TechTypes::None && rt != BWAPI::TechTypes::Unknown && !bb_.hasTech(rt)) return false;
+  return true;
+}
+
+bool Runtime::hasProducerFor(BWAPI::UnitType type)
+{
+  const BWAPI::UnitType producer = type.whatBuilds().first;
+  if (!producer.isValid() || producer == BWAPI::UnitTypes::Unknown || producer == BWAPI::UnitTypes::None) return false;
+  if (producer == BWAPI::UnitTypes::Zerg_Larva) return bb_.countAll(producer) > 0;
+  return bb_.countDone(producer) > 0;
+}
+
+bool Runtime::canBuildStructure(BWAPI::UnitType type)
+{
+  if (!type.isValid() || type == BWAPI::UnitTypes::Unknown) return false;
+  if (!type.isBuilding()) return false;
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return false;
+  const BWAPI::UnitType worker = self->getRace().getWorker();
+  if (type.whatBuilds().first != worker) return false;
+  if (bb_.countDone(worker) <= 0) return false;
+  return prereqsMet(type);
+}
+// ---------------------------------------------------------------- Expressions & conditions
+
+double Runtime::evalExpr(const Json& e, double def) const
+{
+  if (e.isNumber()) return e.asNumber();
+  if (e.isObject())
+  {
+    const double w = clampWeight(profile_.get(e.get("weight").asString()));
+    const double mn = e.get("min").asNumber(0.0);
+    const double mx = e.get("max").asNumber(0.0);
+    const double v = mn + (mx - mn) * w / 100.0;
+    return std::floor(v + 0.5);
+  }
+  return def;
+}
+
+bool Runtime::evalCond(const Json& n)
+{
+  if (!n.isObject())
+  {
+    warnOnce("cond:nonobject", "condition node is not an object");
+    return false;
+  }
+  const std::string& t = n.get("type").asString();
+  BWAPI::Player self = BWAPI::Broodwar->self();
+
+  if (t == "always") return true;
+  if (t == "all")
+  {
+    const Json& cs = n.get("conds");
+    for (size_t i = 0; i < cs.size(); ++i)
+      if (!evalCond(cs.at(i))) return false;
+    return true;
+  }
+  if (t == "any")
+  {
+    const Json& cs = n.get("conds");
+    for (size_t i = 0; i < cs.size(); ++i)
+      if (evalCond(cs.at(i))) return true;
+    return false;
+  }
+  if (t == "not") return !evalCond(n.get("cond"));
+  if (t == "mineralsAtLeast") return bb_.minerals >= evalExpr(n.get("value"), 0.0);
+  if (t == "gasAtLeast") return bb_.gas >= evalExpr(n.get("value"), 0.0);
+  if (t == "supplyLeftAtMost") return bb_.supplyLeft <= n.get("value").asNumber(0.0);
+  if (t == "supplyUsedAtLeast") return bb_.supplyUsed >= evalExpr(n.get("value"), 0.0);
+  if (t == "workersAtLeast") return bb_.workers >= evalExpr(n.get("value"), 0.0);
+  if (t == "armySupplyAtLeast") return bb_.armySupply >= evalExpr(n.get("value"), 0.0);
+  if (t == "ownCountAtLeast")
+  {
+    const BWAPI::UnitType ut = resolveUnitTypeSafe(n.get("unit").asString());
+    if (ut == BWAPI::UnitTypes::Unknown || ut == BWAPI::UnitTypes::None)
+    {
+      warnOnce("cond:unit:" + n.get("unit").asString(), "unknown unit type in ownCountAtLeast: " + n.get("unit").asString());
+      return false;
+    }
+    const bool inc = n.has("includePending") ? n.get("includePending").asBool(true) : true;
+    return static_cast<double>(countOwn(ut, inc)) >= evalExpr(n.get("value"), 0.0);
+  }
+  if (t == "hasTech")
+  {
+    const std::string& name = n.get("tech").asString();
+    const BWAPI::TechType tech = BWAPI::TechType::getType(name);
+    if (tech != BWAPI::TechTypes::Unknown && tech != BWAPI::TechTypes::None)
+      return bb_.hasTech(tech);
+    const BWAPI::UpgradeType upg = BWAPI::UpgradeType::getType(name);
+    if (upg != BWAPI::UpgradeTypes::Unknown && upg != BWAPI::UpgradeTypes::None)
+      return bb_.hasUpgrade(upg);
+    warnOnce("cond:tech:" + name, "unknown tech/upgrade in hasTech: " + name);
+    return false;
+  }
+  if (t == "modeIs") return bb_.mode == n.get("mode").asString();
+  if (t == "varAtLeast")
+  {
+    const std::string& name = n.get("name").asString();
+    const std::map<std::string, Json>::const_iterator it = bb_.vars.find(name);
+    const double v = (it != bb_.vars.end() && it->second.isNumber()) ? it->second.asNumber() : 0.0;
+    return v >= n.get("value").asNumber(0.0);
+  }
+  if (t == "varEquals")
+  {
+    const std::string& name = n.get("name").asString();
+    const std::map<std::string, Json>::const_iterator it = bb_.vars.find(name);
+    if (it == bb_.vars.end()) return false;
+    return scalarEquals(it->second, n.get("value"));
+  }
+  if (t == "baseUnderAttack")
+  {
+    const std::string& who = n.get("who").asString();
+    const double within = n.has("withinSeconds") ? n.get("withinSeconds").asNumber(5.0) : 5.0;
+    const double ts = (who == "ally") ? bb_.lastDamagedAlly : bb_.lastDamagedSelf;
+    return (bb_.seconds - ts) <= within;
+  }
+  if (t == "threatAtLeast") return bb_.threatLevel >= n.get("level").asInt(1);
+  if (t == "enemyArmySupplyAtLeast") return bb_.enemyArmySupplyVisible >= n.get("value").asNumber(0.0);
+  if (t == "gameSecondsAtLeast") return bb_.seconds >= n.get("value").asNumber(0.0);
+  if (t == "playerOrderIs") return bb_.playerOrder == n.get("value").asString();
+
+  warnOnce("cond:" + t, "unknown condition block: " + t);
+  return false;
+}
+
+// ---------------------------------------------------------------- Decision tree
+
+bool Runtime::runDecisionList(const Json& list, const std::string& path)
+{
+  bool anyHit = false;
+  for (size_t i = 0; i < list.size(); ++i)
+  {
+    if (runDecision(list.at(i), path + "." + itos(i))) anyHit = true;
+  }
+  return anyHit;
+}
+
+bool Runtime::runDecision(const Json& n, const std::string& path)
+{
+  if (!n.isObject()) return false;
+  const std::string& t = n.get("type").asString();
+
+  if (t == "priority")
+  {
+    const Json& ch = n.get("children");
+    for (size_t i = 0; i < ch.size(); ++i)
+    {
+      if (runDecision(ch.at(i), path + "." + itos(i))) return true;
+    }
+    return false;
+  }
+  if (t == "if")
+  {
+    if (evalCond(n.get("cond")))
+    {
+      runDecisionList(n.get("then"), path + ".t");
+      return true;
+    }
+    if (n.has("else"))
+    {
+      runDecisionList(n.get("else"), path + ".e");
+      return true;
+    }
+    return false;
+  }
+  if (t == "seq")
+  {
+    runDecisionList(n.get("children"), path + ".s");
+    return true;
+  }
+  if (t == "every")
+  {
+    int f = n.get("frames").asInt(12);
+    if (f < 1) f = 1;
+    if (bb_.frame % f != 0) return false;
+    runDecisionList(n.get("children"), path + ".ev");
+    return true;
+  }
+  if (t == "cooldown")
+  {
+    double secs = n.get("seconds").asNumber(1.0);
+    if (secs <= 0.0) secs = 0.001;
+    const std::map<std::string, double>::iterator it = nodeLastRun_.find(path);
+    if (it == nodeLastRun_.end() || bb_.seconds - it->second >= secs)
+    {
+      nodeLastRun_[path] = bb_.seconds;
+      runDecisionList(n.get("children"), path + ".cd");
+      return true;
+    }
+    return false;
+  }
+  if (t == "setMode")
+  {
+    const std::string& m = n.get("mode").asString();
+    if (!m.empty() && m != bb_.mode)
+    {
+      bb_.mode = m;
+      logLine("mode -> " + m + " at t=" + std::to_string(static_cast<int>(bb_.seconds)));
+    }
+    return true;
+  }
+  if (t == "setVar")
+  {
+    const std::string& name = n.get("name").asString();
+    if (!name.empty()) bb_.vars[name] = n.get("value");
+    return true;
+  }
+  if (t == "order")
+  {
+    const std::string kind = n.get("kind").isString() ? n.get("kind").asString() : std::string("none");
+    const std::string target = n.get("target").isString() ? n.get("target").asString() : std::string();
+    const double minA = n.has("minArmySupply") ? evalExpr(n.get("minArmySupply"), 0.0) : 0.0;
+    const bool changed = (kind != bb_.order.kind) || (target != bb_.order.target) ||
+                         (std::fabs(minA - bb_.order.minArmySupply) > 0.001);
+    bb_.order.kind = kind;
+    bb_.order.target = target;
+    bb_.order.minArmySupply = minA;
+    bb_.order.issuedAt = bb_.seconds;
+    if (changed)
+    {
+      // New order: forget the previous attack sweep state.
+      attackSweepValid_ = false;
+      attackSearching_ = false;
+      attackVisited_.clear();
+      std::string msg = "order -> " + kind;
+      if (!target.empty()) msg += " @" + target;
+      if (minA > 0.0) msg += " (minArmy=" + std::to_string(static_cast<int>(minA)) + ")";
+      if (kind == "attack" || kind == "defend" || kind == "assist")
+      {
+        msg += " selfBase=(" + std::to_string(bb_.selfBase.x) + "," + std::to_string(bb_.selfBase.y) + ") enemyBase=(" +
+               std::to_string(bb_.enemyBase.x) + "," + std::to_string(bb_.enemyBase.y) + ")";
+        if (bb_.allyExists)
+          msg += " allyBase=(" + std::to_string(bb_.allyBase.x) + "," + std::to_string(bb_.allyBase.y) + ")";
+      }
+      logLine(msg);
+    }
+    return true;
+  }
+
+  warnOnce("dec:" + t, "unknown decision block: " + t);
+  return false;
+}
+
+// ---------------------------------------------------------------- Production tree
+
+// Channel-aware production evaluation: the tree is scanned in priority order and fills the
+// first unsatisfied demand of EVERY channel independently (train / build / expand / research /
+// worker). A channel that already got a demand keeps it; later leaves of the same channel in
+// the tree are ignored, so tree order still defines per-channel priority.
+bool Runtime::evalProdList(const Json& list, const std::string& path, DemandSet& out)
+{
+  bool any = false;
+  for (size_t i = 0; i < list.size(); ++i)
+  {
+    if (evalProd(list.at(i), path + "." + itos(i), out)) any = true;
+  }
+  return any;
+}
+
+bool Runtime::evalProd(const Json& n, const std::string& path, DemandSet& out)
+{
+  if (!n.isObject()) return false;
+  const std::string& t = n.get("type").asString();
+
+  if (t == "priority")
+  {
+    bool any = false;
+    const Json& ch = n.get("children");
+    for (size_t i = 0; i < ch.size(); ++i)
+    {
+      if (evalProd(ch.at(i), path + "." + itos(i), out)) any = true;
+    }
+    return any;
+  }
+  if (t == "if")
+  {
+    if (evalCond(n.get("cond")))
+      return n.has("then") ? evalProdList(n.get("then"), path + ".t", out) : false;
+    return n.has("else") ? evalProdList(n.get("else"), path + ".e", out) : false;
+  }
+  if (t == "every")
+  {
+    int f = n.get("frames").asInt(12);
+    if (f < 1) f = 1;
+    if (bb_.frame % f != 0) return false;
+    return evalProdList(n.get("children"), path + ".ev", out);
+  }
+  if (t == "cooldown")
+  {
+    double secs = n.get("seconds").asNumber(1.0);
+    if (secs <= 0.0) secs = 0.001;
+    const std::map<std::string, double>::iterator it = nodeLastRun_.find(path);
+    if (it == nodeLastRun_.end() || bb_.seconds - it->second >= secs)
+    {
+      nodeLastRun_[path] = bb_.seconds;
+      return evalProdList(n.get("children"), path + ".cd", out);
+    }
+    return false;
+  }
+
+  // Leaf nodes: optional gate first.
+  if (n.has("when"))
+  {
+    if (!evalCond(n.get("when"))) return false;
+  }
+  Demand d;
+  if (!evalLeaf(n, d)) return false;
+  // A build demand that just failed to place is skipped briefly so the other build items
+  // queued behind it in the same channel can still proceed.
+  if (d.kind == DemandKind::BuildStructure && isBuildLabelCoolingDown(d.label)) return false;
+  const int ch = channelOfDemand(d);
+  if (ch < 0 || ch >= ChCount || out.filled[ch]) return false;
+  out.slots[ch] = d;
+  out.filled[ch] = true;
+  return true;
+}
+
+bool Runtime::evalLeaf(const Json& n, Demand& out)
+{
+  const std::string& t = n.get("type").asString();
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return false;
+
+  if (t == "ensureSupply")
+  {
+    const double buffer = n.has("buffer") ? n.get("buffer").asNumber(2.0) : 2.0;
+    const BWAPI::UnitType provider = self->getRace().getSupplyProvider();
+    if (!provider.isValid() || provider == BWAPI::UnitTypes::Unknown) return false;
+    if (static_cast<double>(bb_.supplyLeft) > buffer) return false;
+    const int total = countOwn(provider, true);
+    const int done = countOwn(provider, false);
+    if (total > done) return false;  // supply provider already in progress
+    out = Demand();
+    out.unit = provider;
+    out.placement = BuildPlacement::NearBase;
+    out.label = "ensureSupply";
+    if (provider.isBuilding())
+    {
+      if (!canBuildStructure(provider)) return false;
+      out.kind = DemandKind::BuildStructure;
+    }
+    else
+    {
+      if (!hasProducerFor(provider)) return false;
+      out.kind = DemandKind::TrainUnit;
+    }
+    return true;
+  }
+
+  if (t == "trainWorker")
+  {
+    const double target = evalExpr(n.get("target"), 0.0);
+    const BWAPI::UnitType wt = self->getRace().getWorker();
+    if (!wt.isValid() || wt == BWAPI::UnitTypes::Unknown) return false;
+    if (static_cast<double>(countOwn(wt, true)) >= target) return false;
+    if (!hasProducerFor(wt) || !prereqsMet(wt)) return false;
+    out = Demand();
+    out.kind = DemandKind::TrainUnit;
+    out.unit = wt;
+    out.label = "trainWorker";
+    return true;
+  }
+
+  if (t == "trainUnit")
+  {
+    const BWAPI::UnitType ut = resolveUnitTypeSafe(n.get("unit").asString());
+    if (ut == BWAPI::UnitTypes::Unknown || ut == BWAPI::UnitTypes::None)
+    {
+      warnOnce("prod:unit:" + n.get("unit").asString(), "unknown unit type in trainUnit: " + n.get("unit").asString());
+      return false;
+    }
+    const double target = evalExpr(n.get("count"), 0.0);
+    if (static_cast<double>(countOwn(ut, true)) >= target) return false;
+    if (!hasProducerFor(ut) || !prereqsMet(ut)) return false;
+    out = Demand();
+    out.kind = DemandKind::TrainUnit;
+    out.unit = ut;
+    out.label = "trainUnit:" + ut.getName();
+    return true;
+  }
+
+  if (t == "buildBuilding")
+  {
+    const BWAPI::UnitType bt = resolveUnitTypeSafe(n.get("building").asString());
+    if (bt == BWAPI::UnitTypes::Unknown || bt == BWAPI::UnitTypes::None)
+    {
+      warnOnce("prod:building:" + n.get("building").asString(), "unknown building type in buildBuilding: " + n.get("building").asString());
+      return false;
+    }
+    const double count = n.has("count") ? evalExpr(n.get("count"), 1.0) : 1.0;
+    if (static_cast<double>(countOwn(bt, true)) >= count) return false;
+    if (!canBuildStructure(bt)) return false;
+    out = Demand();
+    out.kind = DemandKind::BuildStructure;
+    out.unit = bt;
+    out.placement = BuildPlacement::NearBase;
+    out.label = "buildBuilding:" + bt.getName();
+    return true;
+  }
+
+  if (t == "ensureGas")
+  {
+    const BWAPI::UnitType rt = self->getRace().getRefinery();
+    if (!rt.isValid() || rt == BWAPI::UnitTypes::Unknown) return false;
+    const double target = n.has("refineries") ? evalExpr(n.get("refineries"), 1.0) : 1.0;
+    const double perGas = n.has("workers") ? n.get("workers").asNumber(3.0) : 3.0;
+    const int total = countOwn(rt, true);
+    const int done = countOwn(rt, false);
+    if (static_cast<double>(total) < target)
+    {
+      if (!canBuildStructure(rt)) return false;
+      out = Demand();
+      out.kind = DemandKind::BuildStructure;
+      out.unit = rt;
+      out.placement = BuildPlacement::Geyser;
+      out.label = "ensureGas";
+      return true;
+    }
+    if (done >= 1 && perGas > 0.0)
+    {
+      const int gasWorkers = bb_.gasWorkers;
+      const int needed = static_cast<int>(perGas * static_cast<double>(done) + 0.5);
+      if (gasWorkers < needed)
+      {
+        out = Demand();
+        out.kind = DemandKind::AssignGas;
+        out.a = perGas;
+        out.label = "ensureGas:assign";
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (t == "expand")
+  {
+    const double target = n.has("targetCount") ? evalExpr(n.get("targetCount"), 2.0) : 2.0;
+    const double minMinerals = n.has("minMinerals") ? evalExpr(n.get("minMinerals"), 400.0) : 400.0;
+    const BWAPI::UnitType depot = self->getRace().getResourceDepot();
+    if (!depot.isValid() || depot == BWAPI::UnitTypes::Unknown) return false;
+    if (static_cast<double>(countOwn(depot, true)) >= target) return false;
+    double need = minMinerals;
+    if (static_cast<double>(depot.mineralPrice()) > need) need = static_cast<double>(depot.mineralPrice());
+    if (static_cast<double>(bb_.minerals) < need) return false;
+    if (!canBuildStructure(depot)) return false;
+    out = Demand();
+    out.kind = DemandKind::BuildStructure;
+    out.unit = depot;
+    out.placement = BuildPlacement::Expansion;
+    out.minMinerals = need;
+    out.label = "expand";
+    return true;
+  }
+
+  if (t == "research")
+  {
+    const std::string& name = n.get("tech").asString();
+    const BWAPI::TechType tech = BWAPI::TechType::getType(name);
+    if (tech != BWAPI::TechTypes::Unknown && tech != BWAPI::TechTypes::None)
+    {
+      if (bb_.hasTech(tech) || bb_.isResearchingTech(tech)) return false;
+      const BWAPI::UnitType producer = tech.whatResearches();
+      if (!producer.isValid() || bb_.countDone(producer) <= 0) return false;
+      out = Demand();
+      out.kind = DemandKind::Research;
+      out.tech = tech;
+      out.label = "research:" + name;
+      return true;
+    }
+    const BWAPI::UpgradeType upg = BWAPI::UpgradeType::getType(name);
+    if (upg != BWAPI::UpgradeTypes::Unknown && upg != BWAPI::UpgradeTypes::None)
+    {
+      if (bb_.hasUpgrade(upg) || bb_.isUpgradingUpgrade(upg)) return false;
+      const BWAPI::UnitType producer = upg.whatUpgrades();
+      if (!producer.isValid() || bb_.countDone(producer) <= 0) return false;
+      out = Demand();
+      out.kind = DemandKind::Research;
+      out.upgrade = upg;
+      out.label = "research:" + name;
+      return true;
+    }
+    warnOnce("prod:tech:" + name, "unknown tech/upgrade in research: " + name);
+    return false;
+  }
+
+  warnOnce("prod:" + t, "unknown production block: " + t);
+  return false;
+}
+
+// ---------------------------------------------------------------- Tick
+
+void Runtime::tickPlan()
+{
+  reloadPlanIfChanged();
+  sample();
+
+  if (!firstTickLogged_)
+  {
+    firstTickLogged_ = true;
+    logLine("first sample: workers=" + std::to_string(bb_.workers) +
+            " minerals=" + std::to_string(bb_.minerals) +
+            " gas=" + std::to_string(bb_.gas) +
+            " supply=" + std::to_string(bb_.supplyUsed) + "/" + std::to_string(bb_.supplyTotal) +
+            " mode=" + bb_.mode);
+  }
+
+  if (bb_.playerOrder != "none" && (bb_.seconds - bb_.playerOrderAt) > kPlayerOrderTtl)
+    bb_.playerOrder = "none";
+
+  DemandSet ds;
+  if (!planValid_)
+  {
+    if (exec_) exec_->setDemands(ds);
+    return;
+  }
+
+  runDecision(plan_.get("decision"), "d");
+  evalProd(plan_.get("production"), "p", ds);
+
+  // Log the per-channel demand set when it changes: "demands -> train:... build:... ..."
+  std::string sig = "demands ->";
+  for (int ch = 0; ch < ChCount; ++ch)
+  {
+    if (ds.filled[ch]) sig += std::string(" ") + channelName(ch) + ":" + ds.slots[ch].label;
+  }
+  if (sig == "demands ->") sig += " none";
+  if (sig != lastDemandLog_)
+  {
+    lastDemandLog_ = sig;
+    logLine(sig);
+  }
+  if (exec_) exec_->setDemands(ds);
+
+  // Export the read-only state snapshot + black box for GUI / debugging every 24 evaluations (~12s).
+  ++snapshotCounter_;
+  if (snapshotCounter_ % 24 == 0)
+  {
+    exportStateSnapshot();
+    exportBlackBox();
+  }
+}
+
+// ---------------------------------------------------------------- Chat commands
+
+void Runtime::parsePlayerOrder(const std::string& text, double now)
+{
+  const std::string low = toLowerAscii(text);
+  std::string order;
+  if (containsAny(low, kKwAttack) || containsAny(text, kKwAssist)) order = "attack";
+  else if (containsAny(low, kKwDefend)) order = "defend";
+  else if (containsAny(low, kKwFollow)) order = "follow";
+  else if (containsAny(low, kKwHold)) order = "hold";
+  if (!order.empty())
+  {
+    bb_.playerOrder = order;
+    bb_.playerOrderAt = now;
+    logLine("playerOrder -> " + order);
+  }
+}
+
+void Runtime::handleChatCommand(const std::string& raw)
+{
+  const std::string text = trim(raw);
+  const std::string low = toLowerAscii(text);
+  if (low == "reload")
+  {
+    planMtime_ = 0ULL;
+    nodeLastRun_.clear();
+    logLine("chat command: reload");
+    reloadPlanIfChanged();
+    return;
+  }
+  if (low.size() > 5 && low.compare(0, 5, "plan ") == 0)
+  {
+    std::string name = trim(text.substr(5));
+    std::string safe;
+    for (size_t i = 0; i < name.size(); ++i)
+    {
+      const char c = name[i];
+      const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+      if (ok) safe.push_back(c);
+    }
+    if (!safe.empty() && safe == name)
+    {
+      planPath_ = std::string(kPlanDir) + safe + ".json";
+      planMtime_ = 0ULL;
+      nodeLastRun_.clear();
+      logLine("chat command: plan -> " + planPath_);
+      reloadPlanIfChanged();
+    }
+    else
+    {
+      logLine("chat command: invalid plan name");
+    }
+    return;
+  }
+  parsePlayerOrder(text, bb_.seconds);
+}
+
+void Runtime::onSendText(const std::string& text)
+{
+  handleChatCommand(text);
+}
+
+void Runtime::onReceiveText(BWAPI::Player player, const std::string& text)
+{
+  if (!BWAPI::Broodwar->self() || !player) return;
+  const int selfId = BWAPI::Broodwar->self()->getID();
+  const int pid = player->getID();
+  if (pid == selfId || player->isAlly(BWAPI::Broodwar->self()))
+  {
+    parsePlayerOrder(text, bb_.seconds);
+  }
+}
+}  // namespace murphy
