@@ -2,7 +2,7 @@
 
 基于 **BWAPI 4.4.0** 构建的《星际争霸：母巢之战 1.16.1》数据驱动积木式 AI 工程：以一份 JSON 契约作为单一事实源，串联 **C++ 多通道运行时 (`core/`)**、**Web 可视化积木编辑器 (`editor/`)** 与 **WPF 桌面配置器 (`configurator/`)**，支持在不重新编译 DLL 的情况下，于对局中热更新 AI 策略。
 
-> License: **MIT + NO CLAUDE License (MITNC-1.0)** — MIT-style permissive terms for everyone except Anthropic, PBC. See [LICENSE](LICENSE).
+> License: **MIT License**. See [LICENSE](LICENSE).
 
 ---
 
