@@ -181,23 +181,42 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string? FindChaoslauncherExe(string clientDir, string? repoRoot)
+    {
+        // Prefer a dedicated Chaoslauncher directory (with its companion Plugins/ and ogg/vorbis DLLs)
+        // over a bare Chaoslauncher.exe in the StarCraft root, because Chaoslauncher recursively scans
+        // subdirectories for *.bwl plugins and fails with Error 126 when companion DLLs are missing.
+        var candidates = new List<string>();
+        if (!string.IsNullOrEmpty(repoRoot))
+            candidates.Add(Path.Combine(repoRoot, "Runtime", "BWAPI", "Release_Binary", "Chaoslauncher", "Chaoslauncher.exe"));
+        candidates.Add(Path.Combine(clientDir, "Chaoslauncher", "Chaoslauncher.exe"));
+        candidates.Add(Path.Combine(clientDir, "Chaoslauncher.exe"));
+
+        foreach (var path in candidates)
+        {
+            if (File.Exists(path)) return path;
+        }
+        return null;
+    }
+
     private void Launch_Click(object sender, RoutedEventArgs e)
     {
         if (!TryGetClientDir(out var dir)) return;
-        var exe = Path.Combine(dir, "Chaoslauncher.exe");
-        if (!File.Exists(exe))
+        var exe = FindChaoslauncherExe(dir, FindRepoRoot());
+        if (exe == null)
         {
-            StatusText.Text = "未找到 Chaoslauncher.exe。";
+            StatusText.Text = "未找到 Chaoslauncher.exe（已检查 Runtime\\BWAPI\\Release_Binary\\Chaoslauncher、Chaoslauncher\\ 与客户端根目录）。";
             return;
         }
         try
         {
+            var workDir = Path.GetDirectoryName(exe) ?? dir;
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
             {
-                WorkingDirectory = dir,
+                WorkingDirectory = workDir,
                 UseShellExecute = true
             });
-            StatusText.Text = "已启动 Chaoslauncher（注入需要管理员权限，建议以管理员运行本配置器）。";
+            StatusText.Text = $"已启动 Chaoslauncher：{exe}（注入需要管理员权限，建议以管理员运行本配置器）。";
         }
         catch (Exception ex)
         {
