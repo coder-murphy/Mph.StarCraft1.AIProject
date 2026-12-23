@@ -1,8 +1,8 @@
-<Window x:Class="MurphyConfigurator.MainWindow"
+<Window x:Class="ScAiConfigurator.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
-        Title="Murphy · SC AI Configurator"
+        Title="SC AI Configurator"
         Height="660" Width="1020" MinHeight="580" MinWidth="880"
         WindowStartupLocation="CenterScreen"
         Background="#0B0E14"
@@ -33,7 +33,7 @@
             <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
                 <materialDesign:PackIcon Kind="Robot" Width="36" Height="36" Foreground="#FFB300" VerticalAlignment="Center" />
                 <StackPanel Margin="12,0,0,0">
-                    <TextBlock Text="MURPHY · SC AI CONFIGURATOR" FontSize="24" FontWeight="SemiBold" Foreground="White" />
+                    <TextBlock Text="SC AI CONFIGURATOR" FontSize="24" FontWeight="SemiBold" Foreground="White" />
                     <TextBlock Text="StarCraft: Brood War 1.16.1 · BWAPI 4.4.0 · Block-plan AI runtime"
                                Foreground="#9FB3C8" FontSize="12" />
                 </StackPanel>
@@ -67,22 +67,29 @@
                             </Button>
                         </Grid>
 
-                        <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
-                            <Button Style="{StaticResource MaterialDesignRaisedButton}" Click="Deploy_Click"
-                                    ToolTip="复制 MurphyAIModule.dll 与方案到客户端，并确认 bwapi.ini">
+                        <WrapPanel Orientation="Horizontal" Margin="0,18,0,0">
+                            <Button Margin="0,0,10,8" Style="{StaticResource MaterialDesignRaisedButton}" Click="Deploy_Click"
+                                    ToolTip="复制 Mph.StarCraft1.AIProject.dll 与方案到客户端，并确认 bwapi.ini">
                                 <StackPanel Orientation="Horizontal">
                                     <materialDesign:PackIcon Kind="Upload" VerticalAlignment="Center" />
                                     <TextBlock Margin="8,0,0,0" Text="部署核心与方案" />
                                 </StackPanel>
                             </Button>
-                            <Button Margin="12,0,0,0" Style="{StaticResource MaterialDesignOutlinedButton}" Click="Launch_Click"
-                                    ToolTip="启动客户端目录下的 Chaoslauncher.exe">
+                            <Button Margin="0,0,10,8" Style="{StaticResource MaterialDesignOutlinedButton}" Click="Launch_Click"
+                                    ToolTip="启动 Chaoslauncher.exe">
                                 <StackPanel Orientation="Horizontal">
                                     <materialDesign:PackIcon Kind="Play" VerticalAlignment="Center" />
                                     <TextBlock Margin="8,0,0,0" Text="启动 Chaoslauncher" />
                                 </StackPanel>
                             </Button>
-                        </StackPanel>
+                            <Button Margin="0,0,0,8" Style="{StaticResource MaterialDesignOutlinedButton}" Click="OpenHud_Click"
+                                    ToolTip="打开贴靠星际窗口右侧的实时AI态势窗（不随游戏窗口拖动）">
+                                <StackPanel Orientation="Horizontal">
+                                    <materialDesign:PackIcon Kind="DockRight" VerticalAlignment="Center" />
+                                    <TextBlock Margin="8,0,0,0" Text="打开态势窗" />
+                                </StackPanel>
+                            </Button>
+                        </WrapPanel>
 
                         <TextBlock x:Name="StatusText" Margin="0,16,0,0" Foreground="#A5D6A7" FontSize="12"
                                    TextWrapping="Wrap" Text="就绪，尚未选择客户端目录。" />

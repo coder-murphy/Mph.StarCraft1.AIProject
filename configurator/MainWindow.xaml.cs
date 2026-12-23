@@ -6,12 +6,13 @@ using System.Windows;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
-namespace MurphyConfigurator;
+namespace ScAiConfigurator;
 
 public partial class MainWindow : Window
 {
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(3) };
     private string? _clientDir;
+    private HudWindow? _hud;
 
     public MainWindow()
     {
@@ -102,6 +103,7 @@ public partial class MainWindow : Window
             _clientDir = dlg.FolderName;
             ClientDirBox.Text = _clientDir;
             SaveConfig();
+            _hud?.UpdateClientDir(_clientDir);
             RefreshState();
         }
     }
@@ -144,10 +146,10 @@ public partial class MainWindow : Window
                 StatusText.Text = "找不到仓库根目录（请从仓库内的构建输出目录运行配置器）。";
                 return;
             }
-            var dll = Path.Combine(repo, "core", "Release", "MurphyAIModule.dll");
+            var dll = Path.Combine(repo, "core", "Release", "Mph.StarCraft1.AIProject.dll");
             if (!File.Exists(dll))
             {
-                StatusText.Text = "未找到 core\\Release\\MurphyAIModule.dll，请先运行 tools\\build-core.ps1。";
+                StatusText.Text = "未找到 core\\Release\\Mph.StarCraft1.AIProject.dll，请先运行 tools\\build-core.ps1。";
                 return;
             }
 
@@ -156,7 +158,17 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(plansDir);
             Directory.CreateDirectory(Path.Combine(bwapiData, "write"));
 
-            File.Copy(dll, Path.Combine(aiDir, "MurphyAIModule.dll"), overwrite: true);
+            var destDll = Path.Combine(aiDir, "Mph.StarCraft1.AIProject.dll");
+            var dllPending = false;
+            try
+            {
+                File.Copy(dll, destDll, overwrite: true);
+            }
+            catch (IOException)
+            {
+                File.Copy(dll, destDll + ".new", overwrite: true);
+                dllPending = true;
+            }
             var plan = Path.Combine(repo, "plans", "coop_terran.json");
             if (File.Exists(plan))
                 File.Copy(plan, Path.Combine(plansDir, "coop_terran.json"), overwrite: true);
@@ -165,15 +177,17 @@ public partial class MainWindow : Window
             if (File.Exists(ini))
             {
                 var text = File.ReadAllText(ini);
-                if (!Regex.IsMatch(text, @"(?m)^ai\s*=\s*bwapi-data/AI/MurphyAIModule\.dll"))
+                if (!Regex.IsMatch(text, @"(?m)^ai\s*=\s*bwapi-data/AI/Mph\.StarCraft1\.AIProject\.dll"))
                 {
                     var bak = ini + ".bak";
                     if (!File.Exists(bak)) File.Copy(ini, bak);
-                    text = Regex.Replace(text, @"(?m)^ai\s*=.*$", "ai     = bwapi-data/AI/MurphyAIModule.dll");
+                    text = Regex.Replace(text, @"(?m)^ai\s*=.*$", "ai     = bwapi-data/AI/Mph.StarCraft1.AIProject.dll");
                     File.WriteAllText(ini, text);
                 }
             }
-            StatusText.Text = $"部署完成：{aiDir}";
+            StatusText.Text = dllPending
+                ? $"方案已更新；DLL 被游戏占用，新文件已放到 {destDll}.new（关掉游戏后重试部署）。"
+                : $"部署完成：{destDll}";
         }
         catch (Exception ex)
         {
@@ -222,6 +236,23 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "启动失败：" + ex.Message;
         }
+    }
+
+    private void OpenHud_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryGetClientDir(out var dir)) return;
+        if (_hud == null || !_hud.IsLoaded)
+        {
+            _hud = new HudWindow(dir);
+            _hud.Closed += (_, _) => _hud = null;
+            _hud.Show();
+        }
+        else
+        {
+            _hud.UpdateClientDir(dir);
+            _hud.Activate();
+        }
+        StatusText.Text = "已打开侧边态势窗（首次打开自动贴靠星际右侧，不会跟随游戏移动；可点右上角图标手动重新贴靠）。";
     }
 
     // ---------------------------------------------------------------- state panel

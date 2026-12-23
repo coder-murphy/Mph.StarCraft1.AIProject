@@ -2,7 +2,7 @@
 using System.Data;
 using System.Windows;
 
-namespace MurphyConfigurator;
+namespace ScAiConfigurator;
 
 /// <summary>
 /// Interaction logic for App.xaml
