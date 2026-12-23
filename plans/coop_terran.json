@@ -2,8 +2,8 @@
   "$schema": "../contract/plan.schema.json",
   "meta": {
     "name": "coop_terran",
-    "title": "人族合作助手（生化 + 重工坦克）",
-    "description": "玩家 + AI 并肩：发育期驻防主基地 / 3兵营+学院+工程湾+重工机械车间 / 科技与爆兵并行 / 集结足量兵力后主动推进或响应玩家指令",
+    "title": "人族合作助手（2BB 生化 + 重工坦克）",
+    "description": "玩家 + AI 并肩：2兵营稳健开局 / 持续采气 / 医疗兵优先混编 / 学院兴奋剂+工程湾攻防+重工机械车间坦克 / 发育期驻防，集结后推进",
     "version": 1,
     "race": "Terran",
     "evalEveryFrames": 12
@@ -94,8 +94,14 @@
         "type": "if",
         "cond": { "type": "supplyLeftAtMost", "value": 2 },
         "then": [
-          { "type": "ensureSupply", "buffer": 4 }
+          { "type": "ensureSupply", "buffer": 2 }
         ]
+      },
+      {
+        "type": "ensureGas",
+        "refineries": 1,
+        "workers": 3,
+        "when": { "type": "workersAtLeast", "value": 8 }
       },
       {
         "type": "if",
@@ -104,18 +110,24 @@
           {
             "type": "priority",
             "children": [
-              { "type": "ensureGas", "refineries": 1, "workers": 3 },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Medic",
+                "count": { "weight": "support", "min": 2, "max": 5 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
               {
                 "type": "trainUnit",
                 "unit": "Terran_Marine",
                 "count": { "weight": "defense", "min": 10, "max": 22 }
               },
-              {
-                "type": "trainUnit",
-                "unit": "Terran_Medic",
-                "count": { "weight": "support", "min": 2, "max": 5 }
-              },
-              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 3 }
+              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 2 }
             ]
           }
         ]
@@ -135,20 +147,28 @@
             "children": [
               {
                 "type": "trainUnit",
-                "unit": "Terran_Marine",
-                "count": { "weight": "army", "min": 18, "max": 32 }
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": { "weight": "tech", "min": 2, "max": 6 },
+                "when": { "type": "gasAtLeast", "value": 100 }
               },
               {
                 "type": "trainUnit",
                 "unit": "Terran_Medic",
-                "count": { "weight": "support", "min": 3, "max": 6 }
+                "count": { "weight": "support", "min": 3, "max": 6 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
               },
               {
                 "type": "trainUnit",
-                "unit": "Terran_Siege_Tank_Tank_Mode",
-                "count": { "weight": "tech", "min": 2, "max": 6 }
+                "unit": "Terran_Marine",
+                "count": { "weight": "army", "min": 16, "max": 30 }
               },
-              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 3 }
+              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 2 }
             ]
           }
         ]
@@ -164,26 +184,27 @@
                 "type": "trainWorker",
                 "target": { "weight": "economy", "min": 14, "max": 22 }
               },
-              { "type": "ensureSupply", "buffer": 4 },
+              { "type": "ensureSupply", "buffer": 2 },
               { "type": "buildBuilding", "building": "Terran_Barracks", "count": 1 },
-              {
-                "type": "ensureGas",
-                "refineries": { "weight": "tech", "min": 1, "max": 2 },
-                "workers": 3
-              },
               { "type": "buildBuilding", "building": "Terran_Barracks", "count": 2 },
               { "type": "buildBuilding", "building": "Terran_Academy", "count": 1 },
               { "type": "research", "tech": "Stim_Packs" },
-              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 3 },
-              {
-                "type": "trainUnit",
-                "unit": "Terran_Marine",
-                "count": { "weight": "army", "min": 14, "max": 26 }
-              },
               {
                 "type": "trainUnit",
                 "unit": "Terran_Medic",
-                "count": { "weight": "support", "min": 2, "max": 6 }
+                "count": { "weight": "support", "min": 2, "max": 6 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Marine",
+                "count": { "weight": "army", "min": 14, "max": 24 }
               },
               { "type": "buildBuilding", "building": "Terran_Engineering_Bay", "count": 1 },
               { "type": "research", "tech": "Terran_Infantry_Weapons" },
@@ -193,13 +214,20 @@
               {
                 "type": "trainUnit",
                 "unit": "Terran_Siege_Tank_Tank_Mode",
-                "count": { "weight": "tech", "min": 2, "max": 5 }
+                "count": { "weight": "tech", "min": 2, "max": 5 },
+                "when": { "type": "gasAtLeast", "value": 100 }
               },
               { "type": "research", "tech": "Tank_Siege_Mode" },
               {
                 "type": "expand",
                 "targetCount": 2,
                 "minMinerals": { "weight": "expansion", "min": 350, "max": 550 }
+              },
+              {
+                "type": "ensureGas",
+                "refineries": 2,
+                "workers": 3,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false }
               }
             ]
           }

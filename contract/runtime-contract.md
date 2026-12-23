@@ -422,9 +422,23 @@ exec.tick():
     - `hasIdleProducerFor()` / `tryTrain()` 支持 `Protoss_Archon` / `Protoss_Dark_Archon` 双圣堂合体（`Archon_Warp` / `Dark_Archon_Meld`）。
     - `manageSpecialUnits` 每 12 帧后台自动为航母补小飞机（4/8）、为金甲虫补炮弹（5/10）。
   - **人族轻量微操**：研究完后枪兵/火蝠交战自动打针（HP ≥ 25），坦克遇敌 4–11.5 格自动架起、推进且 13 格内无敌情自动收起，`issueArmyOrder` 跳过已架起坦克防止误拉。
+- 气矿双通道、100矿预留、补农民间隔与2BB方案调整（2026-12-23 第十八轮）：
+  - **`ensureGas` 双通道并行**：`evalProd` 内直接处理 `ensureGas`，不再因 `total < target` 提前 `return` 而跳过已完工气矿的农民分配；同时 `findGeyserTileForBuild` 支持搜索任意已完成基地 16 格内的气矿。
+  - **8 农民后 100 水晶余量**：当 `workers >= 8` 且 `ChBuild` 或 `ChResearch` 有待执行需求时，`ChTrain` 至少预留 100 水晶，防止高消耗建筑/科技被廉价枪兵抢光矿。
+  - **补农民 0.5s 间隔**：`lastWorkerTrainFrame_` 记录上次训农民帧号，间隔 < 12 帧（0.5s）时暂停发新的农民需求，让兵营/重工/建筑有喘息窗口。
+  - **`plans/coop_terran.json` 调整**：3BB → 2BB 降低前期水晶压力；顶层 `ensureGas(refineries=1, workers=3, when workers>=8)` 全模式持续采气（二矿完工后再补第 2 座气矿）；医疗兵与坦克按气量条件排在枪兵之前避免被纯枪兵饿死。
+- 科技前置受益单位校验、急补人口锁与去掉100矿预留（2026-12-23 第十九轮）：
+  - **科技前置单位检查**：`evalLeaf(research)` 检查 `TechType::whatUses()` / `UpgradeType::whatUses()`，至少存在 1 个己方已完成受益单位（含等效变形形态，如 `Tank_Mode/Siege_Mode`）才发起研究/升级，避免钱提前花在空科技上（例如 `Lurker_Aspect` 的 `whatUses()` 为 `Zerg_Hydralisk`，不会死锁）。
+  - **人口余量 ≤ 2 优先锁**：当 `supplyTotal < 200` 且 `supplyLeft <= 2`（1× 真实人口）且尚无在建/在训人口建筑/领主时，`Executor::tick` 暂缓其余所有消耗水晶的通道（`ChResearch` / 非补人口 `ChBuild` / `ChExpand` / 非领主 `ChTrain`），补人口一开工立刻恢复。
+  - **移除 100 水晶通用预留**：按实机反馈去掉 `trainReserveM >= 100` 通用预留，恢复前期经济与出兵节奏；仅保留精准的 `ensureSupply` 与可立即启动研究的预留。
+  - **实时快照与 WPF 侧边态势窗（`configurator/HudWindow`）**：`state.json` 改为 ~1s 原子落盘（含 `aiName`）、`blackbox.json` 改为 ~2s 原子落盘；配置器新增独立无边框侧边态势窗，首次打开单次贴靠星际右侧且不跟随游戏窗口拖动。
+- 修复农民 `getTrainingQueue()` 污染建筑计数及攻防升级误判农民（2026-12-24 第二十轮）：
+  - **根本原因**：星际 1.16.1 / BWAPI 4.4.0 中，`Terran_SCV` 被下达建造指令后，其内部 `buildQueue`（由 `getTrainingQueue()` 暴露）会残留建筑类型，即便建造失败/取消也不清零。`sample()` 此前无条件遍历所有己方单位的 `getTrainingQueue()` 并计入 `allCount`，导致一次建造取消后 `Supply_Depot` / `Refinery` / `Command_Center` 被永久多计为 `allCount > doneCount`，进而永久锁死 `ensureSupply` / `ensureGas`（同时也解释了上一局 `Refinery=2` 却 `gas=0`、`gasWorkers=0` 以及本局 `diag: ensureGas sees total=2 done=0`）。
+  - **修复**：`sample()` 仅在 `t.isBuilding() && u->isCompleted() && u->isTraining()` 时统计 `getTrainingQueue()` 且过滤掉 `!it->isBuilding()`。
+  - **受益单位校验修正**：`Terran_Infantry_Armor` 等攻防升级的 `whatUses()` 包含农民（`Terran_SCV`），导致 0 兵力时即抢跑升级；`evalLeaf(research)` 在 `whatUses()` 存在非农民单位时自动忽略农民。
 - 聊天：`onSendText` 里 `reload`、`plan <name>` 为命令；其余文本与 `onReceiveText`（来自自己或盟友）解析为 `playerOrder`（60 秒过期）——ASCII 关键词 `attack/go`、`defend/come back`、`follow`、`hold/stop`、`assist/help`，以及 GBK 编码的中文关键词（进攻/回来/防守/跟我/停/协防）。
 - 日志：`bwapi-data/write/murphy.log`（plan loaded、mode/order 变更、playerOrder、game end、player left）；`bwapi-data/write/plan-errors.log`（缺失/解析失败/未知积木，按 key 去重）。
-- 部署：`bwapi-data/AI/MurphyAIModule.dll`；方案 `bwapi-data/AI/plans/coop_terran.json`（来自 `plans/coop_terran.json`）；`bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/MurphyAIModule.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。
+- 部署：`bwapi-data/AI/Mph.StarCraft1.AIProject.dll`；方案 `bwapi-data/AI/plans/coop_terran.json`（来自 `plans/coop_terran.json`）；`bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/Mph.StarCraft1.AIProject.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。
 
 构建与部署命令（BuildTools 2022，Release|Win32）：
 
@@ -433,7 +447,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-core.ps1
 powershell -ExecutionPolicy Bypass -File tools\deploy-core.ps1 -ClientDir "<StarCraft客户端目录>"
 ```
 
-产物：`core\Release\MurphyAIModule.dll`（导出 `gameInit` / `newAIModule`；依赖 KERNEL32 + `MSVCP140.dll` / `VCRUNTIME140.dll` / UCRT，运行库本机已具备）。
+产物：`core\Release\Mph.StarCraft1.AIProject.dll`（导出 `gameInit` / `newAIModule`；依赖 KERNEL32 + `MSVCP140.dll` / `VCRUNTIME140.dll` / UCRT，运行库本机已具备）。
 
 待游戏内实测验证项（P0）：
 1. 建造与选址：建筑贴近基地/矿周边且不堵采矿走廊；不再出现 `Unit_Busy` 或刚派工即误判取消；`pendingBuilds_` 正常收敛。

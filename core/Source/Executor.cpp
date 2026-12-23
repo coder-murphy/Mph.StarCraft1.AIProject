@@ -501,10 +501,20 @@ BWAPI::TilePosition findNearBaseTile(const Runtime& rt, const BWAPI::TilePositio
   return BWAPI::TilePositions::None;
 }
 
-// Nearest geyser near our main base whose footprint is free (geyser itself allowed).
+// Nearest free geyser near any completed resource depot (main base preferred).
 BWAPI::TilePosition findGeyserTileForBuild(const Runtime& rt, const BWAPI::TilePosition& base, const BWAPI::UnitType& refType)
 {
-  if (!base.isValid()) return BWAPI::TilePositions::None;
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return BWAPI::TilePositions::None;
+  std::vector<BWAPI::TilePosition> depots;
+  for (auto& u : self->getUnits())
+  {
+    if (u && u->exists() && u->getType().isResourceDepot() && u->isCompleted())
+      depots.push_back(u->getTilePosition());
+  }
+  if (depots.empty() && base.isValid()) depots.push_back(base);
+  if (depots.empty()) return BWAPI::TilePositions::None;
+
   struct Cand { BWAPI::TilePosition tp; double d; };
   std::vector<Cand> cands;
   const BWAPI::Unitset& geysers = BWAPI::Broodwar->getStaticGeysers();
@@ -513,9 +523,15 @@ BWAPI::TilePosition findGeyserTileForBuild(const Runtime& rt, const BWAPI::TileP
     if (!g || !g->exists()) continue;
     const BWAPI::TilePosition gt = g->getTilePosition();
     if (!gt.isValid()) continue;
-    const double d = tileDist(gt, base);
-    if (d > 20.0) continue;
-    cands.push_back(Cand{ gt, d });
+    double nearDepot = 1e9;
+    for (size_t i = 0; i < depots.size(); ++i)
+    {
+      const double dd = tileDist(gt, depots[i]);
+      if (dd < nearDepot) nearDepot = dd;
+    }
+    if (nearDepot > 16.0) continue;
+    const double dMain = base.isValid() ? tileDist(gt, base) : nearDepot;
+    cands.push_back(Cand{ gt, dMain });
   }
   std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
   for (size_t i = 0; i < cands.size(); ++i)
@@ -622,13 +638,19 @@ void Executor::tick(Runtime& rt)
   const int frame = BWAPI::Broodwar->getFrameCount();
   PlayerState& b = rt.bb();
 
-  // Compute mineral/gas reservations for high-priority non-training channels (research & supply)
-  // so continuous marine training never drains the last 50 minerals right before research or a
-  // supply depot can start. Once research/build starts, ChTrain immediately runs in parallel.
+  // When supply headroom drops to <= 2 (real 1x supply) and no supply provider is currently
+  // being built/trained, pause all other mineral-spending channels so supply is replenished first.
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  const BWAPI::UnitType supplyProvider = self->getRace().getSupplyProvider();
+  const bool needUrgentSupply = (b.supplyTotal < 200.0 && b.supplyLeft <= 2.0 &&
+                                 supplyProvider.isValid() &&
+                                 rt.countOwn(supplyProvider, true) <= rt.countOwn(supplyProvider, false));
+
+  // Compute targeted mineral/gas reservations for pending supply and ready-to-start research
+  // (no generic 100-mineral buffer so early economy & production grow freely).
   int trainReserveM = 0;
   int trainReserveG = 0;
-  BWAPI::Player self = BWAPI::Broodwar->self();
-  if (hasDemand_[ChResearch])
+  if (hasDemand_[ChResearch] && !needUrgentSupply)
   {
     const Demand& rd = demand_[ChResearch];
     if (rd.tech != BWAPI::TechTypes::None && rd.tech != BWAPI::TechTypes::Unknown)
@@ -654,12 +676,18 @@ void Executor::tick(Runtime& rt)
     trainReserveM += demand_[ChBuild].unit.mineralPrice();
   }
 
-  // Run channels in priority order so worker/research/build get first dibs before training.
-  static const int kChannelOrder[ChCount] = { ChWorker, ChResearch, ChBuild, ChExpand, ChTrain };
+  // Run channels in priority order so worker/build/research get first dibs before training.
+  static const int kChannelOrder[ChCount] = { ChWorker, ChBuild, ChResearch, ChExpand, ChTrain };
   for (int ci = 0; ci < ChCount; ++ci)
   {
     const int ch = kChannelOrder[ci];
     if (!hasDemand_[ch] || frame < nextActionFrame_[ch]) continue;
+    // Urgent supply lock: hold every other mineral-spending channel until supply starts building.
+    if (needUrgentSupply && ch != ChWorker)
+    {
+      const bool isSupplyAction = (demand_[ch].label == "ensureSupply") || (demand_[ch].unit == supplyProvider);
+      if (!isSupplyAction) continue;
+    }
     const int resM = (ch == ChTrain) ? trainReserveM : 0;
     const int resG = (ch == ChTrain) ? trainReserveG : 0;
     if (tryExecute(rt, demand_[ch], resM, resG))
@@ -879,11 +907,12 @@ bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG)
   const bool isZergUnitMorph = (type == BWAPI::UnitTypes::Zerg_Lurker ||
                                 type == BWAPI::UnitTypes::Zerg_Guardian ||
                                 type == BWAPI::UnitTypes::Zerg_Devourer);
-  // Never block early worker production when economy is still tiny (< 10 workers).
-  const bool applyReserve = !(type.isWorker() && rt.bb().workers < 10);
+  // Never block early worker production when economy is still tiny (< 8 workers).
+  const bool applyReserve = !(type.isWorker() && rt.bb().workers < 8);
   const int effMinerals = self->minerals() - (applyReserve ? reserveM : 0);
   const int effGas = self->gas() - (applyReserve ? reserveG : 0);
   if (!isArchonMerge && (effMinerals < type.mineralPrice() || effGas < type.gasPrice())) return false;
+  if (type.isWorker() && BWAPI::Broodwar->getFrameCount() - rt.lastWorkerTrainFrame_ < 12) return false;
   if (!isArchonMerge)
   {
     const BWAPI::UnitType prodBase = type.whatBuilds().first;
@@ -927,7 +956,12 @@ bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG)
     if (!u->isCompleted()) continue;
     if (producer == BWAPI::UnitTypes::Zerg_Larva)
     {
-      if (u->morph(type)) { rt.recordEvent("cmd: morph " + type.getName()); return true; }
+      if (u->morph(type))
+      {
+        if (type.isWorker()) rt.lastWorkerTrainFrame_ = BWAPI::Broodwar->getFrameCount();
+        rt.recordEvent("cmd: morph " + type.getName());
+        return true;
+      }
       continue;
     }
     if (isZergUnitMorph)
@@ -938,7 +972,12 @@ bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG)
     }
     if (u->isConstructing()) continue;
     if (u->isTraining()) continue;
-    if (u->train(type)) { rt.recordEvent("cmd: train " + type.getName()); return true; }
+    if (u->train(type))
+    {
+      if (type.isWorker()) rt.lastWorkerTrainFrame_ = BWAPI::Broodwar->getFrameCount();
+      rt.recordEvent("cmd: train " + type.getName());
+      return true;
+    }
   }
   return false;
 }

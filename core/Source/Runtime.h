@@ -200,6 +200,7 @@ public:
   int expandCacheFrame_;
   bool expandCacheValid_;
   int expandScoutFrame_;
+  int lastWorkerTrainFrame_;
 
   // Attack sweep state shared with Executor (persists the current sweep destination so the
   // army does not oscillate between the base target and a sweep point).

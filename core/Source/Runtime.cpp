@@ -238,6 +238,7 @@ Runtime::Runtime()
   expandCacheFrame_ = -100000;
   expandCacheValid_ = false;
   expandScoutFrame_ = -100000;
+  lastWorkerTrainFrame_ = -100000;
   attackSweep_ = BWAPI::Positions::None;
   attackSweepValid_ = false;
   attackSearching_ = false;
@@ -343,6 +344,7 @@ void Runtime::resetRuntime()
   expandCacheFrame_ = -100000;
   expandCacheValid_ = false;
   expandScoutFrame_ = -100000;
+  lastWorkerTrainFrame_ = -100000;
   attackSweep_ = BWAPI::Positions::None;
   attackSweepValid_ = false;
   attackSearching_ = false;
@@ -510,11 +512,20 @@ void Runtime::sample()
     if (u->isCompleted()) b.doneCount[t.getID()] += 1;
     else if (t.isBuilding()) b.unfinishedBuildings.push_back(u);
 
-    const BWAPI::UnitType::list q = u->getTrainingQueue();
-    for (BWAPI::UnitType::list::const_iterator it = q.begin(); it != q.end(); ++it)
+    // Only inspect training queues on completed buildings actively training non-building units.
+    // In StarCraft 1.16.1 / BWAPI 4.4.0, a worker's internal buildQueue (exposed via
+    // getTrainingQueue()) can retain a building type even after a build order fails or is
+    // canceled; counting it poisoned allCount for Supply Depot / Refinery / Command Center
+    // and permanently stalled ensureSupply / ensureGas.
+    if (t.isBuilding() && u->isCompleted() && u->isTraining())
     {
-      if (it->isValid() && *it != BWAPI::UnitTypes::None && *it != BWAPI::UnitTypes::Unknown)
-        b.allCount[it->getID()] += it->isTwoUnitsInOneEgg() ? 2 : 1;
+      const BWAPI::UnitType::list q = u->getTrainingQueue();
+      for (BWAPI::UnitType::list::const_iterator it = q.begin(); it != q.end(); ++it)
+      {
+        if (it->isValid() && *it != BWAPI::UnitTypes::None && *it != BWAPI::UnitTypes::Unknown &&
+            !it->isBuilding())
+          b.allCount[it->getID()] += it->isTwoUnitsInOneEgg() ? 2 : 1;
+      }
     }
     // Count Zerg morphing units (Egg, Lurker Egg, Guardian/Devourer Cocoon) and morphing buildings
     // (Hatchery->Lair, Lair->Hive, Creep Colony->Sunken/Spore, Spire->Greater Spire).
@@ -970,6 +981,7 @@ void Runtime::exportStateSnapshot()
   std::string s;
   s.reserve(4096);
   s += "{\n";
+  s += std::string("  \"aiName\": \"") + kAiName + "\",\n";
   s += "  \"frame\": " + std::to_string(b.frame) + ",\n";
   s += "  \"seconds\": " + std::to_string(static_cast<int>(b.seconds)) + ",\n";
   s += "  \"minerals\": " + std::to_string(b.minerals) + ",\n";
@@ -1124,10 +1136,12 @@ void Runtime::exportStateSnapshot()
   s += "}\n";
   s += "}\n";
 
-  FILE* f = std::fopen("bwapi-data/write/state.json", "wb");
+  const char* tmpPath = "bwapi-data/write/state.json.tmp";
+  FILE* f = std::fopen(tmpPath, "wb");
   if (!f) return;
   std::fwrite(s.c_str(), 1, s.size(), f);
   std::fclose(f);
+  MoveFileExA(tmpPath, "bwapi-data/write/state.json", MOVEFILE_REPLACE_EXISTING);
 }
 
 // Writes the black box: the last 200 events (murphy.log lines + command trace) with timestamps.
@@ -1154,10 +1168,12 @@ void Runtime::exportBlackBox()
   }
   s += "  ]\n";
   s += "}\n";
-  FILE* f = std::fopen("bwapi-data/write/blackbox.json", "wb");
+  const char* tmpPath = "bwapi-data/write/blackbox.json.tmp";
+  FILE* f = std::fopen(tmpPath, "wb");
   if (!f) return;
   std::fwrite(s.c_str(), 1, s.size(), f);
   std::fclose(f);
+  MoveFileExA(tmpPath, "bwapi-data/write/blackbox.json", MOVEFILE_REPLACE_EXISTING);
 }
 
 // ---------------------------------------------------------------- Type helpers
@@ -1641,6 +1657,54 @@ bool Runtime::evalProd(const Json& n, const std::string& path, DemandSet& out)
   {
     if (!evalCond(n.get("when"))) return false;
   }
+
+  // ensureGas can emit BOTH ChBuild (build next refinery) and ChWorker (assign workers to
+  // already-completed refineries) in parallel, so building Refinery #2 never stalls gas mining.
+  if (t == "ensureGas")
+  {
+    BWAPI::Player self = BWAPI::Broodwar->self();
+    if (!self) return false;
+    const BWAPI::UnitType rt = self->getRace().getRefinery();
+    if (!rt.isValid() || rt == BWAPI::UnitTypes::Unknown) return false;
+    const double target = n.has("refineries") ? evalExpr(n.get("refineries"), 1.0) : 1.0;
+    const double perGas = n.has("workers") ? n.get("workers").asNumber(3.0) : 3.0;
+    const int total = countOwn(rt, true);
+    const int done = countOwn(rt, false);
+    bool any = false;
+    if (static_cast<double>(total) < target && !out.filled[ChBuild] &&
+        !isBuildLabelCoolingDown("ensureGas") && canBuildStructure(rt))
+    {
+      Demand bd;
+      bd.kind = DemandKind::BuildStructure;
+      bd.unit = rt;
+      bd.placement = BuildPlacement::Geyser;
+      bd.label = "ensureGas";
+      out.slots[ChBuild] = bd;
+      out.filled[ChBuild] = true;
+      any = true;
+    }
+    if (done >= 1 && perGas > 0.0 && !out.filled[ChWorker])
+    {
+      const int needed = static_cast<int>(perGas * static_cast<double>(done) + 0.5);
+      if (bb_.gasWorkers < needed)
+      {
+        Demand wd;
+        wd.kind = DemandKind::AssignGas;
+        wd.a = perGas;
+        wd.label = "ensureGas:assign";
+        out.slots[ChWorker] = wd;
+        out.filled[ChWorker] = true;
+        any = true;
+      }
+    }
+    if (!any && total >= 1 && done == 0 && bb_.gasWorkers == 0)
+    {
+      logOnce("gas:nodone", "diag: ensureGas sees total=" + std::to_string(total) +
+                            " done=" + std::to_string(done) + " target=" + std::to_string(static_cast<int>(target)));
+    }
+    return any;
+  }
+
   Demand d;
   if (!evalLeaf(n, d)) return false;
   // A build demand that just failed to place is skipped briefly so the other build items
@@ -1688,6 +1752,8 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
 
   if (t == "trainWorker")
   {
+    // Leave a 0.5s (12 frames) breathing gap between worker trains so production / reserves stay responsive.
+    if (bb_.frame - lastWorkerTrainFrame_ < 12) return false;
     const double target = evalExpr(n.get("target"), 0.0);
     const BWAPI::UnitType wt = self->getRace().getWorker();
     if (!wt.isValid() || wt == BWAPI::UnitTypes::Unknown) return false;
@@ -1799,8 +1865,32 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
     if (tech != BWAPI::TechTypes::Unknown && tech != BWAPI::TechTypes::None)
     {
       if (bb_.hasTech(tech) || bb_.isResearchingTech(tech)) return false;
+      // Do not spend resources researching a tech until at least one unit that uses it exists.
+      // Ignore workers when non-worker users exist so SCVs/Probes/Drones never unlock combat tech.
+      const BWAPI::UnitType::set& users = tech.whatUses();
+      if (!users.empty())
+      {
+        bool hasNonWorker = false;
+        for (BWAPI::UnitType::set::const_iterator it = users.begin(); it != users.end(); ++it)
+          if (it->isValid() && !it->isWorker()) { hasNonWorker = true; break; }
+        bool hasUser = false;
+        for (BWAPI::UnitType::set::const_iterator it = users.begin(); it != users.end(); ++it)
+        {
+          if (!it->isValid()) continue;
+          if (hasNonWorker && it->isWorker()) continue;
+          if (countOwn(*it, false) > 0) { hasUser = true; break; }
+        }
+        if (!hasUser) return false;
+      }
       const BWAPI::UnitType producer = tech.whatResearches();
-      if (!producer.isValid() || bb_.countDone(producer) <= 0) return false;
+      if (!producer.isValid() || bb_.countDone(producer) <= 0)
+      {
+        if (bb_.countAll(producer) > 0)
+          logOnce("research:wait:" + name, "diag: research " + name + " waiting for " + producer.getName() +
+                                           " (done=" + std::to_string(bb_.countDone(producer)) +
+                                           " all=" + std::to_string(bb_.countAll(producer)) + ")");
+        return false;
+      }
       out = Demand();
       out.kind = DemandKind::Research;
       out.tech = tech;
@@ -1811,6 +1901,23 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
     if (upg != BWAPI::UpgradeTypes::Unknown && upg != BWAPI::UpgradeTypes::None)
     {
       if (bb_.hasUpgrade(upg) || bb_.isUpgradingUpgrade(upg)) return false;
+      // Do not spend resources upgrading until at least one unit that benefits from it exists.
+      // Ignore workers when non-worker users exist (e.g. Terran_Infantry_Armor lists Terran_SCV).
+      const BWAPI::UnitType::set& users = upg.whatUses();
+      if (!users.empty())
+      {
+        bool hasNonWorker = false;
+        for (BWAPI::UnitType::set::const_iterator it = users.begin(); it != users.end(); ++it)
+          if (it->isValid() && !it->isWorker()) { hasNonWorker = true; break; }
+        bool hasUser = false;
+        for (BWAPI::UnitType::set::const_iterator it = users.begin(); it != users.end(); ++it)
+        {
+          if (!it->isValid()) continue;
+          if (hasNonWorker && it->isWorker()) continue;
+          if (countOwn(*it, false) > 0) { hasUser = true; break; }
+        }
+        if (!hasUser) return false;
+      }
       const BWAPI::UnitType producer = upg.whatUpgrades();
       if (!producer.isValid() || bb_.countDone(producer) <= 0) return false;
       out = Demand();
@@ -1872,13 +1979,12 @@ void Runtime::tickPlan()
   }
   if (exec_) exec_->setDemands(ds);
 
-  // Export the read-only state snapshot + black box for GUI / debugging every 24 evaluations (~12s).
+  // Export atomic snapshots for the live HUD sidecar (~1s state, ~2s blackbox).
   ++snapshotCounter_;
-  if (snapshotCounter_ % 24 == 0)
-  {
+  if (snapshotCounter_ == 1 || snapshotCounter_ % 2 == 0)
     exportStateSnapshot();
+  if (snapshotCounter_ == 1 || snapshotCounter_ % 4 == 0)
     exportBlackBox();
-  }
 }
 
 // ---------------------------------------------------------------- Chat commands
