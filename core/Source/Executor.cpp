@@ -8,14 +8,16 @@
 namespace murphy
 {
 // Demand handlers are free functions (see note in Executor.h).
-bool tryExecute(Runtime& rt, const Demand& d);
+bool tryExecute(Runtime& rt, const Demand& d, int reserveM, int reserveG);
 bool tryBuildStructure(Runtime& rt, const Demand& d);
-bool tryTrain(Runtime& rt, const Demand& d);
+bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG);
 bool tryAssignGas(Runtime& rt, const Demand& d);
 bool tryResearch(Runtime& rt, const Demand& d);
 void issueArmyOrder(Runtime& rt, const Order& o);
 void manageWorkers(Runtime& rt);
+void manageSpecialUnits(Runtime& rt);
 bool isWorkerReserved(const Runtime& rt, int workerId);
+BWAPI::Position nearestVisibleEnemyPos(const PlayerState& st, const BWAPI::Position& from);
 
 namespace
 {
@@ -620,11 +622,47 @@ void Executor::tick(Runtime& rt)
   const int frame = BWAPI::Broodwar->getFrameCount();
   PlayerState& b = rt.bb();
 
-  // Run every demand channel independently (train / build / expand / research / worker).
-  for (int ch = 0; ch < ChCount; ++ch)
+  // Compute mineral/gas reservations for high-priority non-training channels (research & supply)
+  // so continuous marine training never drains the last 50 minerals right before research or a
+  // supply depot can start. Once research/build starts, ChTrain immediately runs in parallel.
+  int trainReserveM = 0;
+  int trainReserveG = 0;
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (hasDemand_[ChResearch])
   {
+    const Demand& rd = demand_[ChResearch];
+    if (rd.tech != BWAPI::TechTypes::None && rd.tech != BWAPI::TechTypes::Unknown)
+    {
+      if (self->gas() + 30 >= rd.tech.gasPrice())
+      {
+        trainReserveM += rd.tech.mineralPrice();
+        trainReserveG += rd.tech.gasPrice();
+      }
+    }
+    else if (rd.upgrade != BWAPI::UpgradeTypes::None && rd.upgrade != BWAPI::UpgradeTypes::Unknown)
+    {
+      const int lvl = self->getUpgradeLevel(rd.upgrade) + 1;
+      if (self->gas() + 30 >= rd.upgrade.gasPrice(lvl))
+      {
+        trainReserveM += rd.upgrade.mineralPrice(lvl);
+        trainReserveG += rd.upgrade.gasPrice(lvl);
+      }
+    }
+  }
+  if (hasDemand_[ChBuild] && demand_[ChBuild].label == "ensureSupply")
+  {
+    trainReserveM += demand_[ChBuild].unit.mineralPrice();
+  }
+
+  // Run channels in priority order so worker/research/build get first dibs before training.
+  static const int kChannelOrder[ChCount] = { ChWorker, ChResearch, ChBuild, ChExpand, ChTrain };
+  for (int ci = 0; ci < ChCount; ++ci)
+  {
+    const int ch = kChannelOrder[ci];
     if (!hasDemand_[ch] || frame < nextActionFrame_[ch]) continue;
-    if (tryExecute(rt, demand_[ch]))
+    const int resM = (ch == ChTrain) ? trainReserveM : 0;
+    const int resG = (ch == ChTrain) ? trainReserveG : 0;
+    if (tryExecute(rt, demand_[ch], resM, resG))
     {
       hasDemand_[ch] = false;
       demand_[ch] = Demand();
@@ -669,6 +707,78 @@ void Executor::tick(Runtime& rt)
 
   // Keep idle workers mining (every 6 frames).
   if (frame % 6 == 0) manageWorkers(rt);
+
+  // Race-specific autonomous unit micro & ammo management (every 12 frames):
+  //   - Protoss: auto-build Carrier Interceptors & Reaver Scarabs.
+  //   - Terran:  auto-Stim Marines/Firebats in combat & auto Siege/Unsiege Tanks.
+  if (frame % 12 == 0) manageSpecialUnits(rt);
+}
+
+void manageSpecialUnits(Runtime& rt)
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+  const PlayerState& b = rt.bb();
+  const bool hasStim = self->hasResearched(BWAPI::TechTypes::Stim_Packs);
+  const bool hasSiege = self->hasResearched(BWAPI::TechTypes::Tank_Siege_Mode);
+  const int maxInterceptors = self->getUpgradeLevel(BWAPI::UpgradeTypes::Carrier_Capacity) > 0 ? 8 : 4;
+  const int maxScarabs = self->getUpgradeLevel(BWAPI::UpgradeTypes::Reaver_Capacity) > 0 ? 10 : 5;
+  const bool armyMovingOrder = (b.order.kind == "attack" || b.order.kind == "assist" || b.order.kind == "follow");
+
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists() || !u->isCompleted()) continue;
+    const BWAPI::UnitType t = u->getType();
+
+    // ---- Protoss ammo production (non-blocking background sub-order) ----
+    if (t == BWAPI::UnitTypes::Protoss_Carrier)
+    {
+      const int total = u->getInterceptorCount() + static_cast<int>(u->getTrainingQueue().size());
+      if (total < maxInterceptors && self->minerals() >= BWAPI::UnitTypes::Protoss_Interceptor.mineralPrice())
+        u->train(BWAPI::UnitTypes::Protoss_Interceptor);
+      continue;
+    }
+    if (t == BWAPI::UnitTypes::Protoss_Reaver)
+    {
+      const int total = u->getScarabCount() + static_cast<int>(u->getTrainingQueue().size());
+      if (total < maxScarabs && self->minerals() >= BWAPI::UnitTypes::Protoss_Scarab.mineralPrice())
+        u->train(BWAPI::UnitTypes::Protoss_Scarab);
+      continue;
+    }
+
+    // ---- Terran Stim Packs ----
+    if (hasStim && (t == BWAPI::UnitTypes::Terran_Marine || t == BWAPI::UnitTypes::Terran_Firebat))
+    {
+      if (!u->isStimmed() && u->getHitPoints() >= 25 && (u->isAttacking() || u->isStartingAttack()))
+      {
+        const BWAPI::Position ep = nearestVisibleEnemyPos(b, u->getPosition());
+        if (ep.isValid() && ep.getDistance(u->getPosition()) <= 8.0 * 32.0)
+          u->useTech(BWAPI::TechTypes::Stim_Packs);
+      }
+      continue;
+    }
+
+    // ---- Terran Siege Tank auto siege / unsiege ----
+    if (hasSiege && t == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode)
+    {
+      const BWAPI::Position ep = nearestVisibleEnemyPos(b, u->getPosition());
+      if (ep.isValid())
+      {
+        const double d = ep.getDistance(u->getPosition());
+        if (d >= 4.0 * 32.0 && d <= 11.5 * 32.0)
+          u->siege();
+      }
+      continue;
+    }
+    if (hasSiege && t == BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode)
+    {
+      const BWAPI::Position ep = nearestVisibleEnemyPos(b, u->getPosition());
+      const bool enemyInRange = ep.isValid() && ep.getDistance(u->getPosition()) <= 13.0 * 32.0;
+      if (!enemyInRange && armyMovingOrder)
+        u->unsiege();
+      continue;
+    }
+  }
 }
 
 // Assigns every idle worker to mine (or return cargo first).
@@ -747,30 +857,68 @@ void manageWorkers(Runtime& rt)
   }
 }
 
-bool tryExecute(Runtime& rt, const Demand& d)
+bool tryExecute(Runtime& rt, const Demand& d, int reserveM, int reserveG)
 {
   switch (d.kind)
   {
     case DemandKind::BuildStructure: return tryBuildStructure(rt, d);
-    case DemandKind::TrainUnit:      return tryTrain(rt, d);
+    case DemandKind::TrainUnit:      return tryTrain(rt, d, reserveM, reserveG);
     case DemandKind::AssignGas:      return tryAssignGas(rt, d);
     case DemandKind::Research:       return tryResearch(rt, d);
     default:                         return true;
   }
 }
 
-bool tryTrain(Runtime& rt, const Demand& d)
+bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG)
 {
   BWAPI::Player self = BWAPI::Broodwar->self();
   if (!self) return false;
   const BWAPI::UnitType type = d.unit;
   if (!type.isValid() || type == BWAPI::UnitTypes::Unknown || type == BWAPI::UnitTypes::None) return false;
-  if (!canAfford(self, type)) return false;
-  if (!supplyOk(self, type)) return false;
+  const bool isArchonMerge = (type == BWAPI::UnitTypes::Protoss_Archon || type == BWAPI::UnitTypes::Protoss_Dark_Archon);
+  const bool isZergUnitMorph = (type == BWAPI::UnitTypes::Zerg_Lurker ||
+                                type == BWAPI::UnitTypes::Zerg_Guardian ||
+                                type == BWAPI::UnitTypes::Zerg_Devourer);
+  // Never block early worker production when economy is still tiny (< 10 workers).
+  const bool applyReserve = !(type.isWorker() && rt.bb().workers < 10);
+  const int effMinerals = self->minerals() - (applyReserve ? reserveM : 0);
+  const int effGas = self->gas() - (applyReserve ? reserveG : 0);
+  if (!isArchonMerge && (effMinerals < type.mineralPrice() || effGas < type.gasPrice())) return false;
+  if (!isArchonMerge)
+  {
+    const BWAPI::UnitType prodBase = type.whatBuilds().first;
+    int supplyDelta = type.supplyRequired();
+    if (isZergUnitMorph && prodBase.isValid())
+      supplyDelta = std::max(0, type.supplyRequired() - prodBase.supplyRequired());
+    if (supplyDelta > 0 && self->supplyUsed() + supplyDelta > self->supplyTotal()) return false;
+  }
   if (!rt.prereqsMet(type)) return false;
 
   const BWAPI::UnitType producer = type.whatBuilds().first;
   if (!producer.isValid() || producer == BWAPI::UnitTypes::Unknown || producer == BWAPI::UnitTypes::None) return false;
+
+  // Protoss Archon / Dark Archon merge (requires two idle Templars).
+  if (isArchonMerge)
+  {
+    BWAPI::Unit first = nullptr;
+    for (auto& u : self->getUnits())
+    {
+      if (!u || !u->exists() || u->getType() != producer || !u->isCompleted()) continue;
+      const BWAPI::Order ord = u->getOrder();
+      if (ord == BWAPI::Orders::ArchonWarp || ord == BWAPI::Orders::DarkArchonMeld) continue;
+      if (!first) { first = u; continue; }
+      const BWAPI::TechType mergeTech = (type == BWAPI::UnitTypes::Protoss_Archon)
+                                          ? BWAPI::TechTypes::Archon_Warp
+                                          : BWAPI::TechTypes::Dark_Archon_Meld;
+      if (first->useTech(mergeTech, u))
+      {
+        rt.recordEvent("cmd: merge " + type.getName());
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
 
   for (auto& u : self->getUnits())
   {
@@ -779,7 +927,13 @@ bool tryTrain(Runtime& rt, const Demand& d)
     if (!u->isCompleted()) continue;
     if (producer == BWAPI::UnitTypes::Zerg_Larva)
     {
-      if (u->train(type)) { rt.recordEvent("cmd: train " + type.getName()); return true; }
+      if (u->morph(type)) { rt.recordEvent("cmd: morph " + type.getName()); return true; }
+      continue;
+    }
+    if (isZergUnitMorph)
+    {
+      if (u->isMorphing()) continue;
+      if (u->morph(type)) { rt.recordEvent("cmd: morph " + type.getName()); return true; }
       continue;
     }
     if (u->isConstructing()) continue;
@@ -803,6 +957,47 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
   if (!rt.prereqsMet(type))
   {
     rt.logOnce("build:" + tname + ":prereq", "exec: cannot start " + tname + " (prerequisites not met)");
+    return false;
+  }
+
+  // Terran addons (Machine Shop, Comsat Station, Control Tower, etc.) are built by their parent structure.
+  if (type.isAddon())
+  {
+    const BWAPI::UnitType parent = type.whatBuilds().first;
+    if (!parent.isValid()) return false;
+    for (auto& u : self->getUnits())
+    {
+      if (!u || !u->exists()) continue;
+      if (u->getType() != parent || !u->isCompleted()) continue;
+      if (u->getAddon() != nullptr || !u->isIdle()) continue;
+      if (u->buildAddon(type))
+      {
+        rt.recordEvent("cmd: buildAddon " + tname + " on " + parent.getName() + "#" + std::to_string(u->getID()));
+        return true;
+      }
+      rt.recordEvent("fail: buildAddon " + tname + " err=" + BWAPI::Broodwar->getLastError().c_str());
+    }
+    return false;
+  }
+
+  // Zerg building morphs (Lair, Hive, Sunken Colony, Spore Colony, Greater Spire).
+  if (type == BWAPI::UnitTypes::Zerg_Lair || type == BWAPI::UnitTypes::Zerg_Hive ||
+      type == BWAPI::UnitTypes::Zerg_Sunken_Colony || type == BWAPI::UnitTypes::Zerg_Spore_Colony ||
+      type == BWAPI::UnitTypes::Zerg_Greater_Spire)
+  {
+    const BWAPI::UnitType parent = type.whatBuilds().first;
+    if (!parent.isValid()) return false;
+    for (auto& u : self->getUnits())
+    {
+      if (!u || !u->exists() || u->getType() != parent || !u->isCompleted()) continue;
+      if (u->isMorphing() || u->isResearching() || u->isUpgrading()) continue;
+      if (u->morph(type))
+      {
+        rt.recordEvent("cmd: morphBuilding " + tname + " from " + parent.getName() + "#" + std::to_string(u->getID()));
+        return true;
+      }
+      rt.recordEvent("fail: morphBuilding " + tname + " err=" + BWAPI::Broodwar->getLastError().c_str());
+    }
     return false;
   }
 
@@ -877,6 +1072,23 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
   {
     rt.logOnce("build:" + tname + ":noworker", "exec: no available worker to build " + tname);
     return false;
+  }
+
+  // StarCraft rejects worker->build() onto unexplored fog-of-war tiles with Unbuildable_Location.
+  // Send a worker to reveal the expansion site first instead of failing and blacklisting it.
+  if (d.placement == BuildPlacement::Expansion && !BWAPI::Broodwar->isExplored(target))
+  {
+    const int frame = BWAPI::Broodwar->getFrameCount();
+    if (frame - rt.expandScoutFrame_ >= 360)
+    {
+      rt.expandScoutFrame_ = frame;
+      worker->move(tileToCenter(target, type.tileWidth(), type.tileHeight()));
+      rt.logOnce("expand:scout:" + std::to_string(target.x) + "," + std::to_string(target.y),
+                 "exec: scouting unexplored expansion site (" + std::to_string(target.x) + "," + std::to_string(target.y) + ")");
+      rt.recordEvent("cmd: scout expansion (" + std::to_string(target.x) + "," + std::to_string(target.y) +
+                     ") by worker#" + std::to_string(worker->getID()));
+    }
+    return true;
   }
 
   if (worker->build(type, target))
@@ -991,6 +1203,7 @@ bool tryResearch(Runtime& rt, const Demand& d)
       if (u->getType() != producer || !u->isCompleted()) continue;
       if (!u->isIdle()) continue;
       if (u->research(d.tech)) { rt.recordEvent("cmd: research " + d.label); return true; }
+      rt.recordEvent("fail: research " + d.label + " err=" + BWAPI::Broodwar->getLastError().c_str());
     }
     return false;
   }
@@ -998,7 +1211,7 @@ bool tryResearch(Runtime& rt, const Demand& d)
   if (d.upgrade != BWAPI::UpgradeTypes::None && d.upgrade != BWAPI::UpgradeTypes::Unknown)
   {
     if (self->getUpgradeLevel(d.upgrade) > 0 || self->isUpgrading(d.upgrade)) return true;
-    const int lvl = 1;
+    const int lvl = self->getUpgradeLevel(d.upgrade) + 1;
     if (self->minerals() < d.upgrade.mineralPrice(lvl) || self->gas() < d.upgrade.gasPrice(lvl)) return false;
     const BWAPI::UnitType producer = d.upgrade.whatUpgrades();
     if (!producer.isValid()) return false;
@@ -1008,6 +1221,7 @@ bool tryResearch(Runtime& rt, const Demand& d)
       if (u->getType() != producer || !u->isCompleted()) continue;
       if (!u->isIdle()) continue;
       if (u->upgrade(d.upgrade)) { rt.recordEvent("cmd: research " + d.label); return true; }
+      rt.recordEvent("fail: research " + d.label + " err=" + BWAPI::Broodwar->getLastError().c_str());
     }
     return false;
   }
@@ -1178,12 +1392,57 @@ void issueArmyOrder(Runtime& rt, const Order& o)
   else if (kind == "defend")
   {
     const BWAPI::Position enemyPos = nearestVisibleEnemyPos(b, target);
-    if (enemyPos.isValid() && enemyPos.getDistance(target) <= 24.0 * 32.0) target = enemyPos;
+    if (enemyPos.isValid() && enemyPos.getDistance(target) <= 28.0 * 32.0)
+    {
+      target = enemyPos;
+    }
+    else if (o.target == "selfBase" && b.selfBase.isValid())
+    {
+      // Peaceful guard duty: rally units ~7 tiles toward the open front of the base
+      // (away from minerals) instead of piling onto the Command Center, and leave units
+      // already stationed near the rally point calm.
+      double mx = 0.0, my = 0.0;
+      int mc = 0;
+      for (size_t i = 0; i < b.mineralSpots.size(); ++i)
+      {
+        if (tileDist(b.mineralSpots[i].tile, b.selfBase) <= 12.0)
+        {
+          mx += b.mineralSpots[i].pos.x;
+          my += b.mineralSpots[i].pos.y;
+          ++mc;
+        }
+      }
+      if (mc > 0)
+      {
+        mx /= mc;
+        my /= mc;
+        const double vx = target.x - mx;
+        const double vy = target.y - my;
+        const double vl = std::sqrt(vx * vx + vy * vy);
+        if (vl > 16.0)
+        {
+          const int sx = std::max(64, std::min(BWAPI::Broodwar->mapWidth() * 32 - 64,
+                                               static_cast<int>(target.x + (vx / vl) * (7.0 * 32.0))));
+          const int sy = std::max(64, std::min(BWAPI::Broodwar->mapHeight() * 32 - 64,
+                                               static_cast<int>(target.y + (vy / vl) * (7.0 * 32.0))));
+          const BWAPI::Position stage(sx, sy);
+          if (stage.isValid() && BWAPI::Broodwar->hasPath(target, stage)) target = stage;
+        }
+      }
+      for (size_t i = 0; i < army.size(); ++i)
+      {
+        if (army[i]->isSieged()) continue;
+        if (army[i]->getDistance(target) > 5.0 * 32.0 && !army[i]->isAttacking())
+          army[i]->attack(target);
+      }
+      return;
+    }
   }
 
   if (!target.isValid()) return;
   for (size_t i = 0; i < army.size(); ++i)
   {
+    if (army[i]->isSieged()) continue;
     if (kind == "follow")
       army[i]->move(target);
     else

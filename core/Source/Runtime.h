@@ -86,9 +86,9 @@ struct PlayerState
 
   int minerals;
   int gas;
-  int supplyUsed;
-  int supplyTotal;
-  int supplyLeft;
+  double supplyUsed;
+  double supplyTotal;
+  double supplyLeft;
   int workers;
   double armySupply;
   double enemyArmySupplyVisible;
@@ -199,6 +199,7 @@ public:
   void invalidateExpansionSites(int frame);
   int expandCacheFrame_;
   bool expandCacheValid_;
+  int expandScoutFrame_;
 
   // Attack sweep state shared with Executor (persists the current sweep destination so the
   // army does not oscillate between the base target and a sweep point).
@@ -273,6 +274,7 @@ private:
   BWAPI::UnitType resolveUnitTypeSafe(const std::string& name) const;
   bool canBuildStructure(BWAPI::UnitType type);
   bool hasProducerFor(BWAPI::UnitType type);
+  bool hasIdleProducerFor(BWAPI::UnitType type);
   void warnOnce(const std::string& key, const std::string& msg);
   void handleChatCommand(const std::string& text);
   void parsePlayerOrder(const std::string& text, double now);

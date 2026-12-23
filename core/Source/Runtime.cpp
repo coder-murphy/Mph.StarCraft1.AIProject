@@ -14,6 +14,7 @@ namespace murphy
 {
 namespace
 {
+const char* kAiName = "Gemini Alpha v1.0";
 const char* kLogPath = "bwapi-data/write/murphy.log";
 const char* kErrPath = "bwapi-data/write/plan-errors.log";
 const char* kPlanDir = "bwapi-data/AI/plans/";
@@ -236,6 +237,7 @@ Runtime::Runtime()
   lastDemandLog_.clear();
   expandCacheFrame_ = -100000;
   expandCacheValid_ = false;
+  expandScoutFrame_ = -100000;
   attackSweep_ = BWAPI::Positions::None;
   attackSweepValid_ = false;
   attackSearching_ = false;
@@ -340,6 +342,7 @@ void Runtime::resetRuntime()
   firstTickLogged_ = false;
   expandCacheFrame_ = -100000;
   expandCacheValid_ = false;
+  expandScoutFrame_ = -100000;
   attackSweep_ = BWAPI::Positions::None;
   attackSweepValid_ = false;
   attackSearching_ = false;
@@ -359,10 +362,14 @@ void Runtime::onStart()
   planPath_ = std::string(kPlanDir) + kDefaultPlan + ".json";
   reloadPlanIfChanged();
   if (exec_) exec_->reset();
-  if (planValid_)
-    BWAPI::Broodwar->sendText("[Murphy] plan loaded: %s", kDefaultPlan);
-  else
-    BWAPI::Broodwar->sendText("[Murphy] plan not loaded (see bwapi-data/write/plan-errors.log)");
+  logLine(std::string("ai started: ") + kAiName);
+  if (!BWAPI::Broodwar->isReplay())
+  {
+    if (planValid_)
+      BWAPI::Broodwar->sendTextEx(false, "[%s] online! (plan: %s)", kAiName, kDefaultPlan);
+    else
+      BWAPI::Broodwar->sendTextEx(false, "[%s] plan not loaded (see bwapi-data/write/plan-errors.log)", kAiName);
+  }
   tickPlan();
 }
 
@@ -471,8 +478,10 @@ void Runtime::sample()
 
   b.minerals = self->minerals();
   b.gas = self->gas();
-  b.supplyUsed = self->supplyUsed();
-  b.supplyTotal = self->supplyTotal();
+  // BWAPI reports supply at 2x scale (so Zerglings = 1 instead of 0.5). Convert to real
+  // in-game 1x supply (max 200) so plan thresholds match what players see in StarCraft.
+  b.supplyUsed = static_cast<double>(self->supplyUsed()) * 0.5;
+  b.supplyTotal = static_cast<double>(self->supplyTotal()) * 0.5;
   b.supplyLeft = b.supplyTotal - b.supplyUsed;
 
   // ---- rebuild snapshot collections ----
@@ -505,13 +514,16 @@ void Runtime::sample()
     for (BWAPI::UnitType::list::const_iterator it = q.begin(); it != q.end(); ++it)
     {
       if (it->isValid() && *it != BWAPI::UnitTypes::None && *it != BWAPI::UnitTypes::Unknown)
-        b.allCount[it->getID()] += 1;
+        b.allCount[it->getID()] += it->isTwoUnitsInOneEgg() ? 2 : 1;
     }
-    if (t == BWAPI::UnitTypes::Zerg_Egg)
+    // Count Zerg morphing units (Egg, Lurker Egg, Guardian/Devourer Cocoon) and morphing buildings
+    // (Hatchery->Lair, Lair->Hive, Creep Colony->Sunken/Spore, Spire->Greater Spire).
+    if (t == BWAPI::UnitTypes::Zerg_Egg || t == BWAPI::UnitTypes::Zerg_Lurker_Egg ||
+        t == BWAPI::UnitTypes::Zerg_Cocoon || (t.isBuilding() && u->isMorphing()))
     {
       const BWAPI::UnitType bt = u->getBuildType();
       if (bt.isValid() && bt != BWAPI::UnitTypes::None && bt != BWAPI::UnitTypes::Unknown)
-        b.allCount[bt.getID()] += 1;
+        b.allCount[bt.getID()] += bt.isTwoUnitsInOneEgg() ? 2 : 1;
     }
 
     const BWAPI::TechType rtech = u->getTech();
@@ -540,7 +552,7 @@ void Runtime::sample()
     if (it != lastHp_.end() && hp < it->second)
     {
       b.lastDamagedAny = b.seconds;
-      if (t.isResourceDepot()) b.lastDamagedSelf = b.seconds;
+      if (t.isBuilding()) b.lastDamagedSelf = b.seconds;
     }
     hpNow[id] = hp;
   }
@@ -559,7 +571,7 @@ void Runtime::sample()
 
   double army = 0.0;
   for (size_t i = 0; i < b.combatUnits.size(); ++i)
-    army += static_cast<double>(b.combatUnits[i]->getType().supplyRequired());
+    army += static_cast<double>(b.combatUnits[i]->getType().supplyRequired()) * 0.5;
   b.armySupply = army;
 
   // completed techs / upgrades (bounded id ranges)
@@ -567,6 +579,7 @@ void Runtime::sample()
   {
     const BWAPI::TechType tt(i);
     if (tt == BWAPI::TechTypes::None || tt == BWAPI::TechTypes::Unknown) continue;
+    if (tt.getName().empty()) continue;
     if (self->hasResearched(tt)) b.techDone.insert(i);
   }
   for (int i = 0; i < BWAPI::UpgradeTypes::Enum::MAX; ++i)
@@ -598,7 +611,7 @@ void Runtime::sample()
       if (it != lastHp_.end() && hp < it->second)
       {
         b.lastDamagedAny = b.seconds;
-        if (t.isResourceDepot()) b.lastDamagedAlly = b.seconds;
+        if (t.isBuilding()) b.lastDamagedAlly = b.seconds;
       }
       hpNow[id] = hp;
       if (isCombatType(t) && u->isCompleted())
@@ -641,7 +654,7 @@ void Runtime::sample()
       const BWAPI::UnitType t = u->getType();
       if (t.isBeacon() || t.isSpecialBuilding()) continue;
       b.visibleEnemyPos.push_back(u->getPosition());
-      if (isCombatType(t)) enemySupply += static_cast<double>(t.supplyRequired());
+      if (isCombatType(t)) enemySupply += static_cast<double>(t.supplyRequired()) * 0.5;
     }
   }
   b.enemyArmySupplyVisible = enemySupply;
@@ -775,8 +788,21 @@ void Runtime::sample()
   }
 
   // ---- threat level ----
+  bool enemyNearSelfBase = false;
+  if (b.selfBase.isValid())
+  {
+    const BWAPI::Position selfPos(b.selfBase.x * 32 + 64, b.selfBase.y * 32 + 48);
+    for (size_t i = 0; i < b.visibleEnemyPos.size(); ++i)
+    {
+      if (b.visibleEnemyPos[i].getDistance(selfPos) <= 22.0 * 32.0)
+      {
+        enemyNearSelfBase = true;
+        break;
+      }
+    }
+  }
   int tl = 0;
-  if (b.seconds - b.lastDamagedSelf <= 5.0 || b.seconds - b.lastDamagedAlly <= 5.0) tl = 3;
+  if (b.seconds - b.lastDamagedSelf <= 5.0 || b.seconds - b.lastDamagedAlly <= 5.0 || enemyNearSelfBase) tl = 3;
   else if (b.seconds - b.lastDamagedAny <= 3.0) tl = 2;
   else if (!b.visibleEnemyPos.empty()) tl = 1;
   b.threatLevel = tl;
@@ -948,8 +974,8 @@ void Runtime::exportStateSnapshot()
   s += "  \"seconds\": " + std::to_string(static_cast<int>(b.seconds)) + ",\n";
   s += "  \"minerals\": " + std::to_string(b.minerals) + ",\n";
   s += "  \"gas\": " + std::to_string(b.gas) + ",\n";
-  s += "  \"supplyUsed\": " + std::to_string(b.supplyUsed) + ",\n";
-  s += "  \"supplyTotal\": " + std::to_string(b.supplyTotal) + ",\n";
+  s += "  \"supplyUsed\": " + std::to_string(static_cast<int>(b.supplyUsed + 0.001)) + ",\n";
+  s += "  \"supplyTotal\": " + std::to_string(static_cast<int>(b.supplyTotal + 0.001)) + ",\n";
   s += "  \"workers\": " + std::to_string(b.workers) + ",\n";
   s += "  \"mineralWorkers\": " + std::to_string(b.mineralWorkers) + ",\n";
   s += "  \"gasWorkers\": " + std::to_string(b.gasWorkers) + ",\n";
@@ -1115,8 +1141,8 @@ void Runtime::exportBlackBox()
   s += "  \"seconds\": " + std::to_string(static_cast<int>(bb_.seconds)) + ",\n";
   s += "  \"minerals\": " + std::to_string(bb_.minerals) + ",\n";
   s += "  \"gas\": " + std::to_string(bb_.gas) + ",\n";
-  s += "  \"supplyUsed\": " + std::to_string(bb_.supplyUsed) + ",\n";
-  s += "  \"supplyTotal\": " + std::to_string(bb_.supplyTotal) + ",\n";
+  s += "  \"supplyUsed\": " + std::to_string(static_cast<int>(bb_.supplyUsed + 0.001)) + ",\n";
+  s += "  \"supplyTotal\": " + std::to_string(static_cast<int>(bb_.supplyTotal + 0.001)) + ",\n";
   s += std::string("  \"mode\": \"") + bb_.mode + "\",\n";
   s += std::string("  \"order\": \"") + bb_.order.kind + "\",\n";
   s += "  \"events\": [\n";
@@ -1146,6 +1172,19 @@ int Runtime::countOwn(BWAPI::UnitType type, bool includePending)
 {
   if (!type.isValid() || type == BWAPI::UnitTypes::Unknown || type == BWAPI::UnitTypes::None) return 0;
   int n = includePending ? bb_.countAll(type) : bb_.countDone(type);
+  // Count equivalent morphed forms so Siege Tanks / Lair / Hive / Greater Spire do not make
+  // production trees think the base unit/structure vanished.
+  if (type == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode)
+    n += includePending ? bb_.countAll(BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode)
+                        : bb_.countDone(BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode);
+  else if (type == BWAPI::UnitTypes::Zerg_Hatchery)
+    n += (includePending ? (bb_.countAll(BWAPI::UnitTypes::Zerg_Lair) + bb_.countAll(BWAPI::UnitTypes::Zerg_Hive))
+                         : (bb_.countDone(BWAPI::UnitTypes::Zerg_Lair) + bb_.countDone(BWAPI::UnitTypes::Zerg_Hive)));
+  else if (type == BWAPI::UnitTypes::Zerg_Lair)
+    n += includePending ? bb_.countAll(BWAPI::UnitTypes::Zerg_Hive) : bb_.countDone(BWAPI::UnitTypes::Zerg_Hive);
+  else if (type == BWAPI::UnitTypes::Zerg_Spire)
+    n += includePending ? bb_.countAll(BWAPI::UnitTypes::Zerg_Greater_Spire)
+                        : bb_.countDone(BWAPI::UnitTypes::Zerg_Greater_Spire);
   if (includePending)
   {
     // Buildings dispatched to a worker but not yet started (the worker is still walking to the
@@ -1201,7 +1240,16 @@ bool Runtime::prereqsMet(BWAPI::UnitType type)
   for (std::map<BWAPI::UnitType, int>::const_iterator it = req.begin(); it != req.end(); ++it)
   {
     if (it->first == BWAPI::UnitTypes::None || !it->first.isValid()) continue;
-    if (bb_.countDone(it->first) < it->second) return false;
+    int have = bb_.countDone(it->first);
+    if (it->first == BWAPI::UnitTypes::Zerg_Hatchery)
+      have += bb_.countDone(BWAPI::UnitTypes::Zerg_Lair) + bb_.countDone(BWAPI::UnitTypes::Zerg_Hive);
+    else if (it->first == BWAPI::UnitTypes::Zerg_Lair)
+      have += bb_.countDone(BWAPI::UnitTypes::Zerg_Hive);
+    else if (it->first == BWAPI::UnitTypes::Zerg_Spire)
+      have += bb_.countDone(BWAPI::UnitTypes::Zerg_Greater_Spire);
+    else if (it->first == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode)
+      have += bb_.countDone(BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode);
+    if (have < it->second) return false;
   }
   const BWAPI::TechType rt = type.requiredTech();
   if (rt != BWAPI::TechTypes::None && rt != BWAPI::TechTypes::Unknown && !bb_.hasTech(rt)) return false;
@@ -1216,12 +1264,96 @@ bool Runtime::hasProducerFor(BWAPI::UnitType type)
   return bb_.countDone(producer) > 0;
 }
 
+// True if at least one completed producer of `type` is currently idle (not training / constructing).
+// Supports Terran/Protoss factories, Zerg Larva, Zerg unit morphs (Lurker/Guardian/Devourer),
+// and Protoss Archon/Dark Archon merges (requires 2 idle templars).
+bool Runtime::hasIdleProducerFor(BWAPI::UnitType type)
+{
+  const std::pair<BWAPI::UnitType, int> wb = type.whatBuilds();
+  const BWAPI::UnitType producer = wb.first;
+  const int needCount = wb.second > 0 ? wb.second : 1;
+  if (!producer.isValid() || producer == BWAPI::UnitTypes::Unknown || producer == BWAPI::UnitTypes::None) return false;
+  if (producer == BWAPI::UnitTypes::Zerg_Larva) return bb_.countAll(producer) > 0;
+  if (bb_.countDone(producer) < needCount) return false;
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return false;
+  const bool isArchonMerge = (type == BWAPI::UnitTypes::Protoss_Archon || type == BWAPI::UnitTypes::Protoss_Dark_Archon);
+  const bool isZergUnitMorph = (type == BWAPI::UnitTypes::Zerg_Lurker ||
+                                type == BWAPI::UnitTypes::Zerg_Guardian ||
+                                type == BWAPI::UnitTypes::Zerg_Devourer);
+  int ready = 0;
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists()) continue;
+    if (u->getType() != producer || !u->isCompleted()) continue;
+    if (isArchonMerge)
+    {
+      const BWAPI::Order ord = u->getOrder();
+      if (ord == BWAPI::Orders::ArchonWarp || ord == BWAPI::Orders::DarkArchonMeld) continue;
+      ++ready;
+    }
+    else if (isZergUnitMorph)
+    {
+      if (!u->isMorphing()) ++ready;
+    }
+    else
+    {
+      if (!u->isTraining() && !u->isConstructing()) ++ready;
+    }
+    if (ready >= needCount) return true;
+  }
+  return false;
+}
+
+namespace
+{
+bool isZergBuildingMorphType(BWAPI::UnitType type)
+{
+  return type == BWAPI::UnitTypes::Zerg_Lair ||
+         type == BWAPI::UnitTypes::Zerg_Hive ||
+         type == BWAPI::UnitTypes::Zerg_Sunken_Colony ||
+         type == BWAPI::UnitTypes::Zerg_Spore_Colony ||
+         type == BWAPI::UnitTypes::Zerg_Greater_Spire;
+}
+}  // namespace
+
 bool Runtime::canBuildStructure(BWAPI::UnitType type)
 {
   if (!type.isValid() || type == BWAPI::UnitTypes::Unknown) return false;
   if (!type.isBuilding()) return false;
   BWAPI::Player self = BWAPI::Broodwar->self();
   if (!self) return false;
+  if (type.isAddon())
+  {
+    const BWAPI::UnitType parent = type.whatBuilds().first;
+    if (!parent.isValid() || bb_.countDone(parent) <= 0) return false;
+    bool hasFreeParent = false;
+    for (auto& u : self->getUnits())
+    {
+      if (u && u->exists() && u->getType() == parent && u->isCompleted() && !u->getAddon())
+      {
+        hasFreeParent = true;
+        break;
+      }
+    }
+    return hasFreeParent && prereqsMet(type);
+  }
+  if (isZergBuildingMorphType(type))
+  {
+    const BWAPI::UnitType parent = type.whatBuilds().first;
+    if (!parent.isValid()) return false;
+    bool hasFreeParent = false;
+    for (auto& u : self->getUnits())
+    {
+      if (u && u->exists() && u->getType() == parent && u->isCompleted() &&
+          !u->isMorphing() && !u->isResearching() && !u->isUpgrading())
+      {
+        hasFreeParent = true;
+        break;
+      }
+    }
+    return hasFreeParent && prereqsMet(type);
+  }
   const BWAPI::UnitType worker = self->getRace().getWorker();
   if (type.whatBuilds().first != worker) return false;
   if (bb_.countDone(worker) <= 0) return false;
@@ -1529,7 +1661,7 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
 
   if (t == "ensureSupply")
   {
-    if (bb_.supplyTotal >= 400) return false;  // already at 200/200 supply cap
+    if (bb_.supplyTotal >= 200.0) return false;  // already at 200/200 supply cap
     const double buffer = n.has("buffer") ? n.get("buffer").asNumber(2.0) : 2.0;
     const BWAPI::UnitType provider = self->getRace().getSupplyProvider();
     if (!provider.isValid() || provider == BWAPI::UnitTypes::Unknown) return false;
@@ -1560,7 +1692,7 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
     const BWAPI::UnitType wt = self->getRace().getWorker();
     if (!wt.isValid() || wt == BWAPI::UnitTypes::Unknown) return false;
     if (static_cast<double>(countOwn(wt, true)) >= target) return false;
-    if (!hasProducerFor(wt) || !prereqsMet(wt)) return false;
+    if (!hasIdleProducerFor(wt) || !prereqsMet(wt)) return false;
     out = Demand();
     out.kind = DemandKind::TrainUnit;
     out.unit = wt;
@@ -1578,7 +1710,7 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
     }
     const double target = evalExpr(n.get("count"), 0.0);
     if (static_cast<double>(countOwn(ut, true)) >= target) return false;
-    if (!hasProducerFor(ut) || !prereqsMet(ut)) return false;
+    if (!hasIdleProducerFor(ut) || !prereqsMet(ut)) return false;
     out = Demand();
     out.kind = DemandKind::TrainUnit;
     out.unit = ut;
@@ -1645,6 +1777,7 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
     const double minMinerals = n.has("minMinerals") ? evalExpr(n.get("minMinerals"), 400.0) : 400.0;
     const BWAPI::UnitType depot = self->getRace().getResourceDepot();
     if (!depot.isValid() || depot == BWAPI::UnitTypes::Unknown) return false;
+    // countOwn(Zerg_Hatchery, true) automatically includes Lair & Hive so base count stays accurate.
     if (static_cast<double>(countOwn(depot, true)) >= target) return false;
     double need = minMinerals;
     if (static_cast<double>(depot.mineralPrice()) > need) need = static_cast<double>(depot.mineralPrice());
@@ -1707,7 +1840,8 @@ void Runtime::tickPlan()
     logLine("first sample: workers=" + std::to_string(bb_.workers) +
             " minerals=" + std::to_string(bb_.minerals) +
             " gas=" + std::to_string(bb_.gas) +
-            " supply=" + std::to_string(bb_.supplyUsed) + "/" + std::to_string(bb_.supplyTotal) +
+            " supply=" + std::to_string(static_cast<int>(bb_.supplyUsed + 0.001)) + "/" +
+            std::to_string(static_cast<int>(bb_.supplyTotal + 0.001)) +
             " mode=" + bb_.mode);
   }
 
