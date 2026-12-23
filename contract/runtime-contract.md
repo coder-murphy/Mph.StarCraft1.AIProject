@@ -411,8 +411,8 @@ exec.tick():
   - **驻防与基地受袭修复**：`baseUnderAttack(self/ally)` 改为覆盖**任意己方/盟友建筑**受损（不再只盯基地主楼）；敌军进入主基地 22 格内自动将 `threatLevel` 提至 3；`defend @selfBase` 无敌情时在主基地远离矿脉的开阔前方 7 格处安静驻防集结，有敌情（28 格内）立即迎击。
   - **附属建筑 + 分矿探雾**：`canBuildStructure` / `tryBuildStructure` 新增 `type.isAddon()` 支持（`Terran_Machine_Shop` / `Terran_Comsat_Station` 等由母建筑 `buildAddon`）；分矿目标在迷雾中（`!isExplored`）时先派农民 `move` 探路（15s 节流），不再直接 `build` 反复报 `Unbuildable_Location` 拉黑。
   - **示例方案 `plans/coop_terran.json` 升级**：发育期默认 `defend @selfBase` 驻防，进攻阈值调至 1× 真实人口 `14..30`（默认 19 人口再出门），发育序列内置 3 兵营 + 医疗兵 + 工程湾攻防 + 重工 + 机械车间 + 坦克 + 架起模式。
-- 三族核心基建与战斗微操（2026-12-23 第十七轮，AI 命名 `Gemini Alpha v1.0`）：
-  - **公屏喊话**：`onStart()` 非录像模式下通过 `sendTextEx(false, "[Gemini Alpha v1.0] online! (plan: ...)")` 向公屏播报并写日志。
+- 三族核心基建与战斗微操（2026-12-23 第十七轮，AI 代号 `Gemini Polaris v1.0`）：
+  - **公屏喊话**：`onStart()` 非录像模式下通过 `sendTextEx(false, "[Gemini Polaris v1.0] online! (plan: ...)")` 向公屏播报并写日志。
   - **虫族 Morph 完整支持**：
     - `sample()` 统计 `Zerg_Egg` / `Zerg_Lurker_Egg` / `Zerg_Cocoon` 与 `isMorphing()` 建筑的目标类型，且 `isTwoUnitsInOneEgg()`（小狗/自杀蝠）按 2 只计数。
     - `countOwn()` 与 `prereqsMet()` 自动归并等价进阶形态（`Hatchery ← Lair ← Hive`、`Spire ← Greater_Spire`、`Tank_Mode ← Siege_Mode`），避免升本/架起后误判丢失基地/前置/单位。

@@ -14,7 +14,7 @@ namespace murphy
 {
 namespace
 {
-const char* kAiName = "Gemini Alpha v1.0";
+const char* kAiName = "Gemini Polaris v1.0";
 const char* kLogPath = "bwapi-data/write/murphy.log";
 const char* kErrPath = "bwapi-data/write/plan-errors.log";
 const char* kPlanDir = "bwapi-data/AI/plans/";
