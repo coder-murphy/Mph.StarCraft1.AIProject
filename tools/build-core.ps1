@@ -29,7 +29,7 @@ Write-Host "MSBuild: $msbuild"
 & $msbuild $proj "/p:Configuration=$Configuration" "/p:Platform=$Platform" /m /v:minimal /nologo
 if ($LASTEXITCODE -ne 0) { throw "MSBuild failed with exit code $LASTEXITCODE" }
 
-$dll = Join-Path $root "core\$Configuration\MurphyAIModule.dll"
+$dll = Join-Path $root "core\$Configuration\Mph.StarCraft1.AIProject.dll"
 if (Test-Path $dll) {
   $hash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.Substring(0, 16)
   Write-Host "Built: $dll"

@@ -98,7 +98,7 @@ powershell -ExecutionPolicy Bypass -File tools\build-core.ps1
 powershell -ExecutionPolicy Bypass -File tools\deploy-core.ps1 -ClientDir "C:\Path\To\Your\StarCraft"
 ```
 
-客户端目录须为包含 `bwapi-data/` 与 `Chaoslauncher.exe` 的 **StarCraft 1.16.1 + BWAPI** 目录。脚本会复制 `core/Release/MurphyAIModule.dll` → `bwapi-data/AI/`、`plans/coop_terran.json` → `bwapi-data/AI/plans/`，并更新 `bwapi.ini`（原文件备份为 `bwapi.ini.bak`）。
+客户端目录须为包含 `bwapi-data/` 与 `Chaoslauncher.exe` 的 **StarCraft 1.16.1 + BWAPI** 目录。脚本会复制 `core/Release/Mph.StarCraft1.AIProject.dll` → `bwapi-data/AI/`、`plans/coop_terran.json` → `bwapi-data/AI/plans/`，并更新 `bwapi.ini`（原文件备份为 `bwapi.ini.bak`）。
 
 运行时输出文件（位于 `bwapi-data/write/`）：
 - `murphy.log` — 带时间戳的状态/模式/指令/异常日志
@@ -127,8 +127,8 @@ npm run dev
 ### 3. 构建 WPF 桌面配置器 (`configurator/`)
 
 ```powershell
-dotnet build configurator\MurphyConfigurator.csproj -c Release
-configurator\bin\Release\net11.0-windows\MurphyConfigurator.exe
+dotnet build configurator\ScAiConfigurator.csproj -c Release
+configurator\bin\Release\net11.0-windows\ScAiConfigurator.exe
 ```
 
 - 采用 WPF + MaterialDesignThemes 5.4（`net11.0-windows`，暗色主题）。

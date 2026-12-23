@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$dll = Join-Path $root "core\$Configuration\MurphyAIModule.dll"
+$dll = Join-Path $root "core\$Configuration\Mph.StarCraft1.AIProject.dll"
 if (-not (Test-Path $dll)) { throw "Missing $dll - run tools\build-core.ps1 first." }
 if (-not (Test-Path (Join-Path $ClientDir "bwapi-data"))) {
   throw "Not a StarCraft 1.16.1 + BWAPI client directory (no bwapi-data): $ClientDir"
@@ -18,7 +18,7 @@ foreach ($d in @($aiDir, $plansDir, $writeDir)) {
   if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
-$dest = Join-Path $aiDir "MurphyAIModule.dll"
+$dest = Join-Path $aiDir "Mph.StarCraft1.AIProject.dll"
 try {
   Copy-Item -LiteralPath $dll -Destination $dest -Force -ErrorAction Stop
   Write-Host "Deployed DLL -> $dest"
@@ -39,10 +39,10 @@ if (Test-Path $srcPlan) {
 $ini = Join-Path $ClientDir "bwapi-data\bwapi.ini"
 if (Test-Path $ini) {
   $text = Get-Content -LiteralPath $ini -Raw
-  if ($text -notmatch '(?m)^ai\s*=\s*bwapi-data/AI/MurphyAIModule\.dll') {
+  if ($text -notmatch '(?m)^ai\s*=\s*bwapi-data/AI/Mph\.StarCraft1\.AIProject\.dll') {
     $bak = "$ini.bak"
     if (-not (Test-Path $bak)) { Copy-Item -LiteralPath $ini -Destination $bak }
-    $text = [regex]::Replace($text, '(?m)^ai\s*=.*$', 'ai     = bwapi-data/AI/MurphyAIModule.dll')
+    $text = [regex]::Replace($text, '(?m)^ai\s*=.*$', 'ai     = bwapi-data/AI/Mph.StarCraft1.AIProject.dll')
     Set-Content -LiteralPath $ini -Value $text -Encoding ASCII
     Write-Host "Updated [ai] ai in $ini (backup: $bak)"
   }
