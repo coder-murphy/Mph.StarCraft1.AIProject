@@ -117,6 +117,8 @@ export function CondEditor({
                   'baseUnderAttack',
                   'threatAtLeast',
                   'enemyArmySupplyAtLeast',
+                  'enemyAirSupplyAtLeast',
+                  'enemyRaceIs',
                   'gameSecondsAtLeast',
                   'playerOrderIs',
                 ].includes(b.id)

@@ -193,6 +193,20 @@
       ]
     },
     {
+      "id": "enemyAirSupplyAtLeast", "category": "cond", "title": "已侦测敌方空军人口 ≥",
+      "summary": "已侦测到的敌方空军威胁人口峰值（排除领主/侦测器，记住曾出现的空军骚扰防切出迷雾抖动）大于等于阈值。",
+      "params": [
+        { "name": "value", "label": "阈值", "type": "number", "required": true, "min": 0, "unit": "人口" }
+      ]
+    },
+    {
+      "id": "enemyRaceIs", "category": "cond", "title": "敌对势力包含种族",
+      "summary": "任意未战败的敌方势力属于指定种族（支持随机种族在侦察到任意敌方单位/建筑后自动识别）。",
+      "params": [
+        { "name": "race", "label": "种族", "type": "enum", "required": true, "options": ["Terran", "Protoss", "Zerg"] }
+      ]
+    },
+    {
       "id": "gameSecondsAtLeast", "category": "cond", "title": "游戏时间 ≥",
       "summary": "开局后经过的秒数大于等于阈值。",
       "params": [

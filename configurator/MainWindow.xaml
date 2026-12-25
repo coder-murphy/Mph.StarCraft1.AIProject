@@ -67,6 +67,45 @@
                             </Button>
                         </Grid>
 
+                        <!-- APM Mode Selector -->
+                        <StackPanel Margin="0,18,0,0">
+                            <TextBlock Text="AI 手速模式 (APM)" FontSize="13" FontWeight="SemiBold" Foreground="#FFD180" />
+                            <TextBlock Margin="0,2,0,8" Foreground="#8EA3BC" FontSize="11" TextWrapping="Wrap"
+                                       Text="常规 300 / 职业 550 / 狂暴无限制（切换即写入 runtime-config.json，局内约 0.5 秒生效）" />
+                            <UniformGrid Columns="3">
+                                <Border Margin="0,0,6,0" Padding="8,7" CornerRadius="6"
+                                        Background="#14212D" BorderBrush="#2A463B" BorderThickness="1">
+                                    <RadioButton x:Name="ApmNormalRadio" GroupName="ApmMode"
+                                                 Foreground="White" Checked="ApmMode_Checked" Cursor="Hand">
+                                        <StackPanel Margin="2,0,0,0">
+                                            <TextBlock Text="常规模式" FontSize="12" FontWeight="SemiBold" Foreground="#6EE7B7" />
+                                            <TextBlock Text="300 APM" FontSize="10.5" FontFamily="Consolas" Foreground="#9FB3C8" />
+                                        </StackPanel>
+                                    </RadioButton>
+                                </Border>
+                                <Border Margin="3,0,3,0" Padding="8,7" CornerRadius="6"
+                                        Background="#1F1D14" BorderBrush="#52411D" BorderThickness="1">
+                                    <RadioButton x:Name="ApmProRadio" GroupName="ApmMode" IsChecked="True"
+                                                 Foreground="White" Checked="ApmMode_Checked" Cursor="Hand">
+                                        <StackPanel Margin="2,0,0,0">
+                                            <TextBlock Text="职业模式" FontSize="12" FontWeight="SemiBold" Foreground="#FCD34D" />
+                                            <TextBlock Text="550 APM" FontSize="10.5" FontFamily="Consolas" Foreground="#9FB3C8" />
+                                        </StackPanel>
+                                    </RadioButton>
+                                </Border>
+                                <Border Margin="6,0,0,0" Padding="8,7" CornerRadius="6"
+                                        Background="#24151C" BorderBrush="#592230" BorderThickness="1">
+                                    <RadioButton x:Name="ApmBerserkRadio" GroupName="ApmMode"
+                                                 Foreground="White" Checked="ApmMode_Checked" Cursor="Hand">
+                                        <StackPanel Margin="2,0,0,0">
+                                            <TextBlock Text="狂暴模式" FontSize="12" FontWeight="SemiBold" Foreground="#FB7185" />
+                                            <TextBlock Text="Unlimit" FontSize="10.5" FontFamily="Consolas" Foreground="#9FB3C8" />
+                                        </StackPanel>
+                                    </RadioButton>
+                                </Border>
+                            </UniformGrid>
+                        </StackPanel>
+
                         <WrapPanel Orientation="Horizontal" Margin="0,18,0,0">
                             <Button Margin="0,0,10,8" Style="{StaticResource MaterialDesignRaisedButton}" Click="Deploy_Click"
                                     ToolTip="复制 Mph.StarCraft1.AIProject.dll 与方案到客户端，并确认 bwapi.ini">
@@ -82,11 +121,18 @@
                                     <TextBlock Margin="8,0,0,0" Text="启动 Chaoslauncher" />
                                 </StackPanel>
                             </Button>
-                            <Button Margin="0,0,0,8" Style="{StaticResource MaterialDesignOutlinedButton}" Click="OpenHud_Click"
+                            <Button Margin="0,0,10,8" Style="{StaticResource MaterialDesignOutlinedButton}" Click="OpenHud_Click"
                                     ToolTip="打开贴靠星际窗口右侧的实时AI态势窗（不随游戏窗口拖动）">
                                 <StackPanel Orientation="Horizontal">
                                     <materialDesign:PackIcon Kind="DockRight" VerticalAlignment="Center" />
                                     <TextBlock Margin="8,0,0,0" Text="打开态势窗" />
+                                </StackPanel>
+                            </Button>
+                            <Button Margin="0,0,10,8" Style="{StaticResource MaterialDesignOutlinedButton}" Click="OpenEditor_Click"
+                                    ToolTip="启动并打开 Web 可视化积木编辑器（http://localhost:5173）">
+                                <StackPanel Orientation="Horizontal">
+                                    <materialDesign:PackIcon Kind="Puzzle" VerticalAlignment="Center" />
+                                    <TextBlock Margin="8,0,0,0" Text="可视化编辑器" />
                                 </StackPanel>
                             </Button>
                         </WrapPanel>
@@ -101,7 +147,7 @@
                         <StackPanel>
                             <TextBlock Text="对局现场" FontSize="16" FontWeight="SemiBold" Foreground="#FFD180" />
                             <TextBlock Margin="0,6,0,12" Foreground="#9FB3C8" TextWrapping="Wrap" FontSize="12"
-                                       Text="读取 bwapi-data/write/state.json 与 blackbox.json（约每 12 秒刷新）。" />
+                                       Text="读取 bwapi-data/write/state.json 与 blackbox.json（约每 3 秒刷新）。" />
                             <TextBlock x:Name="StateText" Foreground="#D7E2EE" FontFamily="Consolas" FontSize="12"
                                        TextWrapping="Wrap" Text="（尚无对局数据）" />
                         </StackPanel>

@@ -118,8 +118,10 @@ bool ZergStrategy::tryBuildSpecial(Runtime& rt, const Demand& d)
   {
     if (!u || !u->exists() || u->getType() != parent || !u->isCompleted()) continue;
     if (u->isMorphing() || u->isResearching() || u->isUpgrading()) continue;
+    if (!rt.allowAction(ApmPriority::Critical)) return false;
     if (u->morph(type))
     {
+      rt.commitAction();
       rt.recordEvent("cmd: morphBuilding " + tname + " from " + parent.getName() + "#" + std::to_string(u->getID()));
       return true;
     }
@@ -162,9 +164,12 @@ bool ZergStrategy::tryTrainSpecial(Runtime& rt, const Demand& d, int reserveM, i
   const BWAPI::UnitType type = d.unit;
   if (!isSpecialTrainType(type)) return false;
 
+  int pendM = 0, pendG = 0;
+  if (!(type.isWorker() && rt.bb().workers < 6))
+    rt.pendingBuildCost(pendM, pendG);
   const bool applyReserve = !(type.isWorker() && rt.bb().workers < 8);
-  const int effM = self->minerals() - (applyReserve ? reserveM : 0);
-  const int effG = self->gas() - (applyReserve ? reserveG : 0);
+  const int effM = self->minerals() - pendM - (applyReserve ? reserveM : 0);
+  const int effG = self->gas() - pendG - (applyReserve ? reserveG : 0);
   if (effM < type.mineralPrice() || effG < type.gasPrice()) return false;
   if (type.isWorker() && BWAPI::Broodwar->getFrameCount() - rt.lastWorkerTrainFrame_ < 12) return false;
 
@@ -180,8 +185,10 @@ bool ZergStrategy::tryTrainSpecial(Runtime& rt, const Demand& d, int reserveM, i
     if (!u || !u->exists() || u->getType() != producer || !u->isCompleted()) continue;
     if (producer == BWAPI::UnitTypes::Zerg_Larva)
     {
+      if (!rt.allowAction(ApmPriority::Critical)) return false;
       if (u->morph(type))
       {
+        rt.commitAction();
         if (type.isWorker()) rt.lastWorkerTrainFrame_ = BWAPI::Broodwar->getFrameCount();
         rt.recordEvent("cmd: morph " + type.getName());
         return true;
@@ -191,8 +198,10 @@ bool ZergStrategy::tryTrainSpecial(Runtime& rt, const Demand& d, int reserveM, i
     if (isZergUnitMorphType(type))
     {
       if (u->isMorphing()) continue;
+      if (!rt.allowAction(ApmPriority::Critical)) return false;
       if (u->morph(type))
       {
+        rt.commitAction();
         rt.recordEvent("cmd: morph " + type.getName());
         return true;
       }
@@ -370,14 +379,16 @@ void ZergStrategy::microSpecialUnits(Runtime& rt)
     const BWAPI::Position ep = nearestVisibleEnemyPos(b, u->getPosition());
     if (!u->isBurrowed())
     {
-      if (ep.isValid() && ep.getDistance(u->getPosition()) <= 6.5 * 32.0)
-        u->burrow();
+      if (ep.isValid() && ep.getDistance(u->getPosition()) <= 6.5 * 32.0 &&
+          rt.allowAction(ApmPriority::Standard) && u->burrow())
+        rt.commitAction();
     }
     else
     {
       const bool enemyNear = ep.isValid() && ep.getDistance(u->getPosition()) <= 8.0 * 32.0;
-      if (!enemyNear && armyMovingOrder)
-        u->unburrow();
+      if (!enemyNear && armyMovingOrder &&
+          rt.allowAction(ApmPriority::Standard) && u->unburrow())
+        rt.commitAction();
     }
   }
 
@@ -393,15 +404,18 @@ void ZergStrategy::microSpecialUnits(Runtime& rt)
       if (!u || !u->exists() || !u->isCompleted() || u->getType() != BWAPI::UnitTypes::Zerg_Overlord) continue;
       if (u->isUnderAttack() || u->getHitPoints() < 120)
       {
-        if (u->getDistance(home) > 5 * 32) u->move(home);
+        if (u->getDistance(home) > 5 * 32 &&
+            rt.allowAction(ApmPriority::Standard) && u->move(home))
+          rt.commitAction();
         continue;
       }
       if (!escort && u->getHitPoints() >= 150) escort = u;
     }
     if (escort && b.armyCenterValid && !b.combatUnits.empty())
     {
-      if (escort->getDistance(b.armyCenter) > 4 * 32)
-        escort->move(b.armyCenter);
+      if (escort->getDistance(b.armyCenter) > 4 * 32 &&
+          rt.allowAction(ApmPriority::Standard) && escort->move(b.armyCenter))
+        rt.commitAction();
     }
   }
 }

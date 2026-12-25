@@ -86,6 +86,8 @@
         { "$ref": "#/$defs/condBaseUnderAttack" },
         { "$ref": "#/$defs/condThreatAtLeast" },
         { "$ref": "#/$defs/condEnemyArmySupplyAtLeast" },
+        { "$ref": "#/$defs/condEnemyAirSupplyAtLeast" },
+        { "$ref": "#/$defs/condEnemyRaceIs" },
         { "$ref": "#/$defs/condGameSecondsAtLeast" },
         { "$ref": "#/$defs/condPlayerOrderIs" }
       ]
@@ -252,6 +254,24 @@
       "properties": {
         "type": { "const": "enemyArmySupplyAtLeast" },
         "value": { "type": "number", "minimum": 0 }
+      }
+    },
+    "condEnemyAirSupplyAtLeast": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "value"],
+      "properties": {
+        "type": { "const": "enemyAirSupplyAtLeast" },
+        "value": { "type": "number", "minimum": 0 }
+      }
+    },
+    "condEnemyRaceIs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "race"],
+      "properties": {
+        "type": { "const": "enemyRaceIs" },
+        "race": { "enum": ["Terran", "Protoss", "Zerg"] }
       }
     },
     "condGameSecondsAtLeast": {

@@ -73,8 +73,10 @@ bool ProtossStrategy::tryTrainSpecial(Runtime& rt, const Demand& d, int reserveM
     const BWAPI::TechType mergeTech = (type == BWAPI::UnitTypes::Protoss_Archon)
                                         ? BWAPI::TechTypes::Archon_Warp
                                         : BWAPI::TechTypes::Dark_Archon_Meld;
+    if (!rt.allowAction(ApmPriority::Critical)) return false;
     if (first->useTech(mergeTech, u))
     {
+      rt.commitAction();
       rt.recordEvent("cmd: merge " + type.getName());
       return true;
     }
@@ -323,15 +325,17 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
     if (t == BWAPI::UnitTypes::Protoss_Carrier)
     {
       const int total = u->getInterceptorCount() + static_cast<int>(u->getTrainingQueue().size());
-      if (total < maxInterceptors && self->minerals() >= BWAPI::UnitTypes::Protoss_Interceptor.mineralPrice())
-        u->train(BWAPI::UnitTypes::Protoss_Interceptor);
+      if (total < maxInterceptors && self->minerals() >= BWAPI::UnitTypes::Protoss_Interceptor.mineralPrice() &&
+          rt.allowAction(ApmPriority::Critical) && u->train(BWAPI::UnitTypes::Protoss_Interceptor))
+        rt.commitAction();
       continue;
     }
     if (t == BWAPI::UnitTypes::Protoss_Reaver)
     {
       const int total = u->getScarabCount() + static_cast<int>(u->getTrainingQueue().size());
-      if (total < maxScarabs && self->minerals() >= BWAPI::UnitTypes::Protoss_Scarab.mineralPrice())
-        u->train(BWAPI::UnitTypes::Protoss_Scarab);
+      if (total < maxScarabs && self->minerals() >= BWAPI::UnitTypes::Protoss_Scarab.mineralPrice() &&
+          rt.allowAction(ApmPriority::Critical) && u->train(BWAPI::UnitTypes::Protoss_Scarab))
+        rt.commitAction();
       continue;
     }
     if (hasStorm && t == BWAPI::UnitTypes::Protoss_High_Templar &&
@@ -354,8 +358,10 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
           if (hits > bestHits) { bestHits = hits; bestPos = ep; }
         }
       }
-      if (bestPos.isValid() && u->useTech(BWAPI::TechTypes::Psionic_Storm, bestPos))
+      if (bestPos.isValid() && rt.allowAction(ApmPriority::Critical) &&
+          u->useTech(BWAPI::TechTypes::Psionic_Storm, bestPos))
       {
+        rt.commitAction();
         lastStormFrame_ = frame;
         rt.recordEvent("cmd: Psionic_Storm at (" + std::to_string(bestPos.x / 32) + "," +
                        std::to_string(bestPos.y / 32) + ") hits=" + std::to_string(bestHits));
@@ -395,8 +401,9 @@ void ProtossStrategy::microSpecialUnits(Runtime& rt)
       for (auto& u : self->getUnits())
       {
         if (!u || !u->exists() || !u->isCompleted() || u->getType() != BWAPI::UnitTypes::Protoss_Observer) continue;
-        if (u->getDistance(desired) > 3 * 32)
-          u->move(desired);
+        if (u->getDistance(desired) > 3 * 32 &&
+            rt.allowAction(ApmPriority::Standard) && u->move(desired))
+          rt.commitAction();
       }
     }
   }

@@ -43,5 +43,8 @@ private:
   std::map<int, int> resumeTriedFrame_;
   std::map<int, int> repairTriedFrame_;
   int lastScanFrame_;
+  int lastVesselOrderFrame_;
+  int lastVesselSpellFrame_;
+  int lastMineFrame_;
 };
 }  // namespace scai

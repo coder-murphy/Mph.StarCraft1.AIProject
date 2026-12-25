@@ -68,6 +68,7 @@
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -90,6 +91,14 @@
                                 <Border CornerRadius="4" Padding="7,2" Background="#1C2636">
                                     <TextBlock x:Name="OrderText" Text="指令: none" FontSize="11" Foreground="#CBD5E1" />
                                 </Border>
+                            </StackPanel>
+
+                            <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
+                                <Border x:Name="ApmModeBadge" CornerRadius="4" Padding="7,2" Background="#422E0B" Margin="0,0,6,0">
+                                    <TextBlock x:Name="ApmModeText" Text="职业 550" FontSize="10.5" FontWeight="Bold" Foreground="#FCD34D" />
+                                </Border>
+                                <TextBlock x:Name="ApmStatsText" Text="APM 0/550 · BW 0 · 限 0" FontSize="10.5" FontFamily="Consolas"
+                                           Foreground="#CBD5E1" VerticalAlignment="Center" />
                             </StackPanel>
                         </Grid>
                     </Border>

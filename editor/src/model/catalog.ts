@@ -31,6 +31,9 @@ optionTitleMap['playerOrder:hold'] = '待命/停';
 optionTitleMap['threat:1'] = '1 · 发现敌情';
 optionTitleMap['threat:2'] = '2 · 部队受损';
 optionTitleMap['threat:3'] = '3 · 基地受袭';
+optionTitleMap['race:Terran'] = '人族 (Terran)';
+optionTitleMap['race:Protoss'] = '神族 (Protoss)';
+optionTitleMap['race:Zerg'] = '虫族 (Zerg)';
 
 export function getOptionLabel(paramName: string, val: string | number): string {
   const s = String(val);
@@ -39,6 +42,7 @@ export function getOptionLabel(paramName: string, val: string | number): string 
   if (paramName === 'target') return optionTitleMap[`orderTarget:${s}`] || s;
   if (paramName === 'who') return optionTitleMap[`who:${s}`] || s;
   if (paramName === 'level') return optionTitleMap[`threat:${s}`] || s;
+  if (paramName === 'race') return optionTitleMap[`race:${s}`] || s;
   if (paramName === 'value' && optionTitleMap[`playerOrder:${s}`]) {
     return optionTitleMap[`playerOrder:${s}`];
   }

@@ -2,8 +2,8 @@
   "$schema": "../contract/plan.schema.json",
   "meta": {
     "name": "coop_terran",
-    "title": "人族合作助手（2BB 生化 + 重工坦克）",
-    "description": "玩家 + AI 并肩：2兵营稳健开局 / 持续采气 / 医疗兵优先混编 / 学院兴奋剂+工程湾攻防+重工机械车间坦克 / 发育期驻防，集结后推进",
+    "title": "人族合作助手（3BB+3VF+1VS / 空军骚扰转 SK）",
+    "description": "玩家 + AI 并肩：2BB 稳开局后学院与单 VF 并行 -> 补 3BB -> 2 矿后爆 3VF+1VS；学院后枪兵 >6 再补医疗兵，对虫族配与护士同数量的火兵；对虫族/神族启用雷车坦克 3:1 甩尾布雷战术；侦测敌方空军后补同坦克数量歌利亚或转 SK 对空",
     "version": 1,
     "race": "Terran",
     "evalEveryFrames": 12
@@ -110,6 +110,88 @@
       },
       {
         "type": "if",
+        "cond": { "type": "enemyAirSupplyAtLeast", "value": 2 },
+        "then": [
+          {
+            "type": "priority",
+            "children": [
+              { "type": "buildBuilding", "building": "Terran_Engineering_Bay", "count": 1 },
+              { "type": "buildBuilding", "building": "Terran_Missile_Turret", "count": 2 },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Barracks",
+                "count": 3,
+                "when": { "type": "workersAtLeast", "value": 11 }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Factory",
+                "count": 1,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Barracks", "value": 2, "includePending": true },
+                    { "type": "workersAtLeast", "value": 11 }
+                  ]
+                }
+              },
+              { "type": "buildBuilding", "building": "Terran_Starport", "count": 1 },
+              { "type": "buildBuilding", "building": "Terran_Armory", "count": 1 },
+              { "type": "buildBuilding", "building": "Terran_Factory", "count": 2 },
+              { "type": "buildBuilding", "building": "Terran_Starport", "count": 2 },
+              { "type": "buildBuilding", "building": "Terran_Control_Tower", "count": 1 },
+              { "type": "buildBuilding", "building": "Terran_Science_Facility", "count": 1 },
+              { "type": "buildBuilding", "building": "Terran_Factory", "count": 3 },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Science_Vessel",
+                "count": 2,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Science_Facility", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 225 }
+                  ]
+                }
+              },
+              {
+                "type": "research",
+                "tech": "EMP_Shockwave",
+                "when": { "type": "enemyRaceIs", "race": "Protoss" }
+              },
+              { "type": "research", "tech": "Irradiate" },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Valkyrie",
+                "count": { "weight": "tech", "min": 2, "max": 3 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Control_Tower", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": { "weight": "tech", "min": 3, "max": 6 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              { "type": "research", "tech": "Charon_Boosters" }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "if",
         "cond": { "type": "modeIs", "mode": "defend" },
         "then": [
           {
@@ -117,9 +199,40 @@
             "children": [
               {
                 "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": { "weight": "tech", "min": 3, "max": 6 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "enemyAirSupplyAtLeast", "value": 2 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
                 "unit": "Terran_Siege_Tank_Tank_Mode",
-                "count": { "weight": "tech", "min": 2, "max": 5 },
+                "count": { "weight": "tech", "min": 3, "max": 6 },
                 "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": { "weight": "army", "min": 9, "max": 18 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false },
+                    {
+                      "type": "any",
+                      "conds": [
+                        { "type": "enemyRaceIs", "race": "Zerg" },
+                        { "type": "enemyRaceIs", "race": "Protoss" }
+                      ]
+                    }
+                  ]
+                }
               },
               {
                 "type": "trainUnit",
@@ -129,6 +242,21 @@
                   "type": "all",
                   "conds": [
                     { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 7, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Firebat",
+                "count": { "weight": "support", "min": 2, "max": 5 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "enemyRaceIs", "race": "Zerg" },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Medic", "value": 1, "includePending": true },
                     { "type": "gasAtLeast", "value": 25 }
                   ]
                 }
@@ -158,9 +286,52 @@
             "children": [
               {
                 "type": "trainUnit",
+                "unit": "Terran_Science_Vessel",
+                "count": { "weight": "tech", "min": 1, "max": 2 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Science_Facility", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 225 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": { "weight": "tech", "min": 3, "max": 6 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "enemyAirSupplyAtLeast", "value": 2 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
                 "unit": "Terran_Siege_Tank_Tank_Mode",
-                "count": { "weight": "tech", "min": 2, "max": 6 },
+                "count": { "weight": "tech", "min": 3, "max": 6 },
                 "when": { "type": "gasAtLeast", "value": 100 }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": { "weight": "army", "min": 9, "max": 18 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false },
+                    {
+                      "type": "any",
+                      "conds": [
+                        { "type": "enemyRaceIs", "race": "Zerg" },
+                        { "type": "enemyRaceIs", "race": "Protoss" }
+                      ]
+                    }
+                  ]
+                }
               },
               {
                 "type": "trainUnit",
@@ -170,6 +341,21 @@
                   "type": "all",
                   "conds": [
                     { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 7, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Firebat",
+                "count": { "weight": "support", "min": 3, "max": 6 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "enemyRaceIs", "race": "Zerg" },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Medic", "value": 1, "includePending": true },
                     { "type": "gasAtLeast", "value": 25 }
                   ]
                 }
@@ -179,7 +365,7 @@
                 "unit": "Terran_Marine",
                 "count": { "weight": "army", "min": 16, "max": 30 }
               },
-              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 2 }
+              { "type": "buildBuilding", "building": "Terran_Barracks", "count": 3 }
             ]
           }
         ]
@@ -191,10 +377,7 @@
           {
             "type": "priority",
             "children": [
-              {
-                "type": "trainWorker",
-                "target": 0
-              },
+              { "type": "trainWorker", "target": 0 },
               { "type": "ensureSupply", "buffer": 2 },
               { "type": "buildBuilding", "building": "Terran_Barracks", "count": 1 },
               { "type": "buildBuilding", "building": "Terran_Barracks", "count": 2 },
@@ -224,13 +407,119 @@
               },
               { "type": "buildBuilding", "building": "Terran_Machine_Shop", "count": 1 },
               { "type": "buildBuilding", "building": "Terran_Comsat_Station", "count": 1 },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Barracks",
+                "count": 3,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": true }
+              },
+              {
+                "type": "expand",
+                "targetCount": 2,
+                "minMinerals": { "weight": "expansion", "min": 350, "max": 450 },
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Barracks", "value": 3, "includePending": true }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Factory",
+                "count": 2,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Factory",
+                "count": 3,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Machine_Shop",
+                "count": 2,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Starport",
+                "count": 1,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Control_Tower",
+                "count": 1,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Armory",
+                "count": 1,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Science_Facility",
+                "count": 1,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": true }
+              },
               { "type": "research", "tech": "Stim_Packs" },
               {
                 "type": "trainUnit",
+                "unit": "Terran_Science_Vessel",
+                "count": { "weight": "tech", "min": 1, "max": 2 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Science_Facility", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 225 }
+                  ]
+                }
+              },
+              {
+                "type": "research",
+                "tech": "EMP_Shockwave",
+                "when": { "type": "enemyRaceIs", "race": "Protoss" }
+              },
+              { "type": "research", "tech": "Irradiate" },
+              {
+                "type": "trainUnit",
                 "unit": "Terran_Siege_Tank_Tank_Mode",
-                "count": { "weight": "tech", "min": 2, "max": 5 },
+                "count": { "weight": "tech", "min": 3, "max": 6 },
                 "when": { "type": "gasAtLeast", "value": 100 }
               },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Goliath",
+                "count": { "weight": "tech", "min": 3, "max": 6 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "enemyAirSupplyAtLeast", "value": 2 },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Armory", "value": 1, "includePending": false },
+                    { "type": "gasAtLeast", "value": 50 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Vulture",
+                "count": { "weight": "army", "min": 9, "max": 18 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Factory", "value": 1, "includePending": false },
+                    {
+                      "type": "any",
+                      "conds": [
+                        { "type": "enemyRaceIs", "race": "Zerg" },
+                        { "type": "enemyRaceIs", "race": "Protoss" }
+                      ]
+                    }
+                  ]
+                }
+              },
+              { "type": "research", "tech": "Tank_Siege_Mode" },
+              { "type": "research", "tech": "Ion_Thrusters" },
+              { "type": "research", "tech": "Spider_Mines" },
               {
                 "type": "trainUnit",
                 "unit": "Terran_Medic",
@@ -239,6 +528,21 @@
                   "type": "all",
                   "conds": [
                     { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Marine", "value": 7, "includePending": false },
+                    { "type": "gasAtLeast", "value": 25 }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Firebat",
+                "count": { "weight": "support", "min": 2, "max": 6 },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "enemyRaceIs", "race": "Zerg" },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Academy", "value": 1, "includePending": false },
+                    { "type": "ownCountAtLeast", "unit": "Terran_Medic", "value": 1, "includePending": true },
                     { "type": "gasAtLeast", "value": 25 }
                   ]
                 }
@@ -248,15 +552,11 @@
                 "unit": "Terran_Marine",
                 "count": { "weight": "army", "min": 14, "max": 24 }
               },
-              { "type": "research", "tech": "Tank_Siege_Mode" },
               { "type": "buildBuilding", "building": "Terran_Engineering_Bay", "count": 1 },
               { "type": "research", "tech": "Terran_Infantry_Weapons" },
               { "type": "research", "tech": "Terran_Infantry_Armor" },
-              {
-                "type": "expand",
-                "targetCount": 2,
-                "minMinerals": { "weight": "expansion", "min": 350, "max": 550 }
-              },
+              { "type": "research", "tech": "Terran_Vehicle_Weapons" },
+              { "type": "research", "tech": "Terran_Vehicle_Plating" },
               {
                 "type": "ensureGas",
                 "refineries": 2,

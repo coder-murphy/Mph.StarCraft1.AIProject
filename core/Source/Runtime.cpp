@@ -20,6 +20,7 @@ const char* kLogPath = "bwapi-data/write/scai.log";
 const char* kErrPath = "bwapi-data/write/plan-errors.log";
 const char* kPlanDir = "bwapi-data/AI/plans/";
 const char* kDefaultPlan = "coop_terran";
+const char* kRuntimeConfigPath = "bwapi-data/AI/runtime-config.json";
 const double kPlayerOrderTtl = 60.0;
 
 const char* kWeightIds[Profile::DimCount] = {
@@ -118,6 +119,14 @@ bool isCombatType(const BWAPI::UnitType& t)
   return true;
 }
 
+bool isAirThreatType(const BWAPI::UnitType& t)
+{
+  if (!t.isValid() || !t.isFlyer() || t.isBuilding()) return false;
+  if (t == BWAPI::UnitTypes::Zerg_Overlord || t == BWAPI::UnitTypes::Protoss_Observer) return false;
+  if (t == BWAPI::UnitTypes::Protoss_Interceptor || t == BWAPI::UnitTypes::Zerg_Cocoon) return false;
+  return t.supplyRequired() > 0;
+}
+
 double tileDist(const BWAPI::TilePosition& a, const BWAPI::TilePosition& b)
 {
   const double dx = static_cast<double>(a.x - b.x);
@@ -203,6 +212,11 @@ PlayerState::PlayerState()
     workers(0),
     armySupply(0.0),
     enemyArmySupplyVisible(0.0),
+    enemyAirSupplyVisible(0.0),
+    enemyAirSupplyPeak(0.0),
+    enemyHasTerran(false),
+    enemyHasProtoss(false),
+    enemyHasZerg(false),
     threatLevel(0),
     lastDamagedSelf(-1e9),
     lastDamagedAlly(-1e9),
@@ -229,6 +243,132 @@ PlayerState::PlayerState()
 {
 }
 
+// ---------------------------------------------------------------- ApmLimiter
+
+ApmLimiter::ApmLimiter()
+  : mode_("pro"),
+    cap_(550),
+    tokens_(0.0),
+    lastRefillFrame_(0),
+    droppedTotal_(0)
+{
+  tokens_ = maxBurst() * 0.5;
+}
+
+double ApmLimiter::maxBurst() const
+{
+  if (cap_ <= 0) return 1e9;
+  return std::max(8.0, std::min(18.0, static_cast<double>(cap_) / 35.0));
+}
+
+void ApmLimiter::reset(int frame)
+{
+  actionFrames_.clear();
+  droppedFrames_.clear();
+  droppedTotal_ = 0;
+  lastRefillFrame_ = frame;
+  tokens_ = (cap_ > 0) ? (maxBurst() * 0.5) : 1e9;
+}
+
+void ApmLimiter::update(int frame)
+{
+  while (!actionFrames_.empty() && frame - actionFrames_.front() >= 1440)
+    actionFrames_.pop_front();
+  while (!droppedFrames_.empty() && frame - droppedFrames_.front() >= 1440)
+    droppedFrames_.pop_front();
+  if (cap_ > 0 && frame > lastRefillFrame_)
+  {
+    const double ratePerFrame = static_cast<double>(cap_) / 1440.0;
+    tokens_ = std::min(maxBurst(), tokens_ + static_cast<double>(frame - lastRefillFrame_) * ratePerFrame);
+  }
+  if (frame > lastRefillFrame_ || frame < lastRefillFrame_)
+    lastRefillFrame_ = frame;
+}
+
+void ApmLimiter::setMode(const std::string& mode, int cap, int frame)
+{
+  update(frame);
+  const std::string low = toLowerAscii(trim(mode));
+  if (low == "berserk" || low == "unlimit" || low == "unlimited" || cap <= 0)
+  {
+    mode_ = "berserk";
+    cap_ = 0;
+    tokens_ = 1e9;
+    return;
+  }
+  if (low == "normal")
+  {
+    mode_ = "normal";
+    cap_ = (cap > 0) ? cap : 300;
+  }
+  else if (low == "pro")
+  {
+    mode_ = "pro";
+    cap_ = (cap > 0) ? cap : 550;
+  }
+  else
+  {
+    cap_ = cap;
+    mode_ = (cap <= 350) ? "normal" : ((cap <= 700) ? "pro" : "custom");
+  }
+  const double mb = maxBurst();
+  if (tokens_ > mb) tokens_ = mb * 0.5;
+  if (tokens_ < 0.0) tokens_ = 0.0;
+}
+
+bool ApmLimiter::allow(int frame, ApmPriority prio)
+{
+  update(frame);
+  if (cap_ <= 0) return true;
+  const int win = static_cast<int>(actionFrames_.size());
+  const double mb = maxBurst();
+  bool ok = false;
+  switch (prio)
+  {
+    case ApmPriority::Critical:
+      ok = (tokens_ >= 1.0 && win < cap_);
+      break;
+    case ApmPriority::Standard:
+      ok = (tokens_ >= std::max(1.0, mb * 0.20) && win < (cap_ * 92) / 100);
+      break;
+    case ApmPriority::Micro:
+      ok = (tokens_ >= std::max(1.5, mb * 0.45) && win < (cap_ * 80) / 100);
+      break;
+  }
+  if (!ok)
+  {
+    droppedFrames_.push_back(frame);
+    ++droppedTotal_;
+  }
+  return ok;
+}
+
+void ApmLimiter::commit(int frame)
+{
+  update(frame);
+  actionFrames_.push_back(frame);
+  if (cap_ > 0)
+    tokens_ = std::max(0.0, tokens_ - 1.0);
+}
+
+int ApmLimiter::currentApm(int frame)
+{
+  update(frame);
+  if (actionFrames_.empty()) return 0;
+  if (frame < 1440)
+  {
+    const int denom = (frame > 120) ? frame : 120;
+    return static_cast<int>(static_cast<double>(actionFrames_.size()) * 1440.0 / static_cast<double>(denom) + 0.5);
+  }
+  return static_cast<int>(actionFrames_.size());
+}
+
+int ApmLimiter::droppedWindow(int frame)
+{
+  update(frame);
+  return static_cast<int>(droppedFrames_.size());
+}
+
 // ---------------------------------------------------------------- Runtime lifecycle
 
 Runtime::Runtime()
@@ -236,6 +376,8 @@ Runtime::Runtime()
     planPath_(std::string(kPlanDir) + kDefaultPlan + ".json"),
     planMtime_(0ULL),
     planMissingLogged_(false),
+    runtimeConfigPath_(kRuntimeConfigPath),
+    runtimeConfigMtime_(0ULL),
     evalEvery_(12),
     exec_(new Executor()),
     raceStrategy_(RaceStrategyFactory::createStrategyFromRace("terran")),
@@ -251,6 +393,17 @@ Runtime::Runtime()
   attackSearching_ = false;
   defendAnchor_ = BWAPI::Positions::None;
   defendAnchorUntilFrame_ = 0;
+  strikeSquadIds_.clear();
+  strikePhase_ = StrikePhase::Idle;
+  strikeRallyPos_ = BWAPI::Positions::None;
+  strikeRegroupUntilFrame_ = 0;
+  strikeNextRegroupFrame_ = 0;
+  strikeFlankSign_ = 1;
+  lastStrikeSupply_ = 0.0;
+  lastReserveSupply_ = 0.0;
+  homeGuardPos_ = BWAPI::Positions::None;
+  homeGuardCacheFrame_ = -100000;
+  homeGuardDepotCount_ = 0;
   snapshotCounter_ = 0;
   groundDistW_ = 0;
   groundDistH_ = 0;
@@ -344,6 +497,8 @@ void Runtime::resetRuntime()
   planValid_ = false;
   planMtime_ = 0ULL;
   planMissingLogged_ = false;
+  runtimeConfigMtime_ = 0ULL;
+  apm_.reset(0);
   profile_ = Profile();
   evalEvery_ = 12;
   bb_ = PlayerState();
@@ -363,6 +518,17 @@ void Runtime::resetRuntime()
   attackVisited_.clear();
   defendAnchor_ = BWAPI::Positions::None;
   defendAnchorUntilFrame_ = 0;
+  strikeSquadIds_.clear();
+  strikePhase_ = StrikePhase::Idle;
+  strikeRallyPos_ = BWAPI::Positions::None;
+  strikeRegroupUntilFrame_ = 0;
+  strikeNextRegroupFrame_ = 0;
+  strikeFlankSign_ = 1;
+  lastStrikeSupply_ = 0.0;
+  lastReserveSupply_ = 0.0;
+  homeGuardPos_ = BWAPI::Positions::None;
+  homeGuardCacheFrame_ = -100000;
+  homeGuardDepotCount_ = 0;
   pendingBuilds_.clear();
   blockedTiles_.clear();
   buildLabelCooldown_.clear();
@@ -377,6 +543,72 @@ void Runtime::resetRuntime()
   if (exec_) exec_->reset();
 }
 
+bool Runtime::allowAction(ApmPriority prio)
+{
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  return apm_.allow(frame, prio);
+}
+
+void Runtime::commitAction()
+{
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  apm_.commit(frame);
+}
+
+void Runtime::setApmMode(const std::string& mode, int cap, bool announce)
+{
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  apm_.setMode(mode, cap, frame);
+  const std::string capStr = apm_.isUnlimited() ? "unlimited" : std::to_string(apm_.cap());
+  logLine("apm -> " + apm_.mode() + " (" + capStr + ")");
+  if (announce && !BWAPI::Broodwar->isReplay())
+    BWAPI::Broodwar->sendTextEx(false, "[%s] APM mode -> %s (%s)", kAiName, apm_.mode().c_str(), capStr.c_str());
+}
+
+bool Runtime::reloadRuntimeConfigIfChanged(bool announce)
+{
+  unsigned long long mt = 0ULL;
+  if (!fileMtime(runtimeConfigPath_, mt)) return false;
+  if (mt == runtimeConfigMtime_) return false;
+  runtimeConfigMtime_ = mt;
+
+  std::string text;
+  if (!readFileAll(runtimeConfigPath_, text)) return false;
+  std::string perr;
+  Json root = Json::parse(text, &perr);
+  if (!root.isObject())
+  {
+    warnOnce("runtime-config:parse", "invalid JSON in " + runtimeConfigPath_ + ": " + perr);
+    return false;
+  }
+
+  const std::string rawMode = toLowerAscii(trim(root.get("apmMode").asString()));
+  int cap = root.get("apmCap").asInt(-1);
+  if (rawMode == "berserk" || rawMode == "unlimit" || rawMode == "unlimited")
+  {
+    cap = 0;
+  }
+  else if (rawMode == "normal")
+  {
+    if (cap <= 0) cap = 300;
+  }
+  else if (rawMode == "pro")
+  {
+    if (cap <= 0) cap = 550;
+  }
+  else if (cap < 0)
+  {
+    return false;
+  }
+
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  const std::string prevMode = apm_.mode();
+  const int prevCap = apm_.cap();
+  const std::string effMode = rawMode.empty() ? (cap <= 0 ? "berserk" : (cap <= 350 ? "normal" : (cap <= 700 ? "pro" : "custom"))) : rawMode;
+  setApmMode(effMode, cap, announce && (prevMode != effMode || prevCap != cap || frame > 0));
+  return true;
+}
+
 void Runtime::onStart()
 {
   resetRuntime();
@@ -386,12 +618,16 @@ void Runtime::onStart()
     raceStrategy_ = RaceStrategyFactory::createStrategyFromRace("terran");
   planPath_ = std::string(kPlanDir) + kDefaultPlan + ".json";
   reloadPlanIfChanged();
+  reloadRuntimeConfigIfChanged(false);
   if (exec_) exec_->reset();
-  logLine(std::string("ai started: ") + kAiName + " (raceStrategy=" + raceStrategy_->raceName() + ")");
+  const std::string apmDesc = apm_.isUnlimited()
+                                  ? (apm_.mode() + " unlimited")
+                                  : (apm_.mode() + " " + std::to_string(apm_.cap()));
+  logLine(std::string("ai started: ") + kAiName + " (raceStrategy=" + raceStrategy_->raceName() + ", apm=" + apmDesc + ")");
   if (!BWAPI::Broodwar->isReplay())
   {
     if (planValid_)
-      BWAPI::Broodwar->sendTextEx(false, "[%s] online! (plan: %s)", kAiName, kDefaultPlan);
+      BWAPI::Broodwar->sendTextEx(false, "[%s] online! (plan: %s, apm: %s)", kAiName, kDefaultPlan, apmDesc.c_str());
     else
       BWAPI::Broodwar->sendTextEx(false, "[%s] plan not loaded (see bwapi-data/write/plan-errors.log)", kAiName);
   }
@@ -672,8 +908,32 @@ void Runtime::sample()
 
   if (!b.combatUnits.empty())
   {
-    b.armyCenter = BWAPI::Position(static_cast<int>(sx / static_cast<double>(b.combatUnits.size())),
-                                  static_cast<int>(sy / static_cast<double>(b.combatUnits.size())));
+    double fx = 0.0, fy = 0.0;
+    int fn = 0;
+    if (!strikeSquadIds_.empty())
+    {
+      for (size_t i = 0; i < b.combatUnits.size(); ++i)
+      {
+        BWAPI::Unit u = b.combatUnits[i];
+        if (strikeSquadIds_.find(u->getID()) != strikeSquadIds_.end())
+        {
+          const BWAPI::Position p = u->getPosition();
+          fx += static_cast<double>(p.x);
+          fy += static_cast<double>(p.y);
+          ++fn;
+        }
+      }
+    }
+    if (fn >= 3)
+    {
+      b.armyCenter = BWAPI::Position(static_cast<int>(fx / static_cast<double>(fn)),
+                                     static_cast<int>(fy / static_cast<double>(fn)));
+    }
+    else
+    {
+      b.armyCenter = BWAPI::Position(static_cast<int>(sx / static_cast<double>(b.combatUnits.size())),
+                                     static_cast<int>(sy / static_cast<double>(b.combatUnits.size())));
+    }
     b.armyCenterValid = b.armyCenter.isValid();
   }
 
@@ -753,19 +1013,31 @@ void Runtime::sample()
 
   // ---- visible enemies ----
   double enemySupply = 0.0;
+  double enemyAirSupply = 0.0;
   for (BWAPI::Player e : BWAPI::Broodwar->enemies())
   {
     if (!e || e->isDefeated()) continue;
+    const BWAPI::Race er = e->getRace();
+    if (er == BWAPI::Races::Terran) b.enemyHasTerran = true;
+    else if (er == BWAPI::Races::Protoss) b.enemyHasProtoss = true;
+    else if (er == BWAPI::Races::Zerg) b.enemyHasZerg = true;
     for (auto& u : e->getUnits())
     {
       if (!u || !u->exists()) continue;
       const BWAPI::UnitType t = u->getType();
       if (t.isBeacon() || t.isSpecialBuilding()) continue;
+      const BWAPI::Race ur = t.getRace();
+      if (ur == BWAPI::Races::Terran) b.enemyHasTerran = true;
+      else if (ur == BWAPI::Races::Protoss) b.enemyHasProtoss = true;
+      else if (ur == BWAPI::Races::Zerg) b.enemyHasZerg = true;
       b.visibleEnemyPos.push_back(u->getPosition());
       if (isCombatType(t)) enemySupply += static_cast<double>(t.supplyRequired()) * 0.5;
+      if (isAirThreatType(t)) enemyAirSupply += static_cast<double>(t.supplyRequired()) * 0.5;
     }
   }
   b.enemyArmySupplyVisible = enemySupply;
+  b.enemyAirSupplyVisible = enemyAirSupply;
+  if (enemyAirSupply > b.enemyAirSupplyPeak) b.enemyAirSupplyPeak = enemyAirSupply;
 
   // ---- base positions ----
   b.selfBase = self->getStartLocation();
@@ -840,6 +1112,7 @@ void Runtime::sample()
       if (tileDist(u->getTilePosition(), pb.tile) <= 3.0) { started = true; break; }
     }
     bool canceled = false;
+    const char* cancelReason = "";
     // 2) worker died, became idle (order canceled / spot occupied), or timed out
     if (!started)
     {
@@ -854,10 +1127,12 @@ void Runtime::sample()
       if (!w)
       {
         canceled = true;
+        cancelReason = "worker_dead";
       }
       else if (elapsed > 24 * 60)
       {
         canceled = true;  // 60s timeout
+        cancelReason = "timeout";
       }
       else if (elapsed > graceFrames)
       {
@@ -868,15 +1143,22 @@ void Runtime::sample()
           const BWAPI::UnitType bt = w->getBuildType();
           const BWAPI::Unit bu = w->getBuildUnit();
           if (bt != BWAPI::UnitTypes::None && bt != BWAPI::UnitTypes::Unknown && bt != pb.type)
+          {
             canceled = true;
+            cancelReason = "switched_build";
+          }
           else if (bu && bu->exists() && tileDist(bu->getTilePosition(), pb.tile) > 3.0)
+          {
             canceled = true;
+            cancelReason = "switched_build";
+          }
         }
         else if (w->isIdle() || w->isGatheringMinerals() || w->isGatheringGas() ||
                  w->isCarryingMinerals() || w->isCarryingGas())
         {
           // Past command latency and no longer constructing: the build order was canceled/dropped.
           canceled = true;
+          cancelReason = "order_dropped";
         }
       }
     }
@@ -884,11 +1166,15 @@ void Runtime::sample()
     {
       if (canceled)
       {
-        // Failed to start (e.g. the spot got occupied): blacklist that tile & cool the demand.
+        // Failed to start (e.g. the spot got occupied or funds spent while walking): blacklist & cool down.
         blockBuildAttempt(pb.label, pb.tile, b.frame);
         if (pb.tile.isValid())
-          logLine("exec: construction at (" + std::to_string(pb.tile.x) + "," + std::to_string(pb.tile.y) +
-                  ") was canceled, tile blacklisted for 10s");
+          logLine("exec: construction of " + pb.type.getName() + " at (" +
+                  std::to_string(pb.tile.x) + "," + std::to_string(pb.tile.y) +
+                  ") was canceled (" + cancelReason +
+                  ", bank=" + std::to_string(b.minerals) + "m/" + std::to_string(b.gas) + "g" +
+                  " need=" + std::to_string(pb.type.mineralPrice()) + "m/" + std::to_string(pb.type.gasPrice()) + "g" +
+                  "), tile blacklisted for 10s");
       }
       pendingBuilds_.erase(pendingBuilds_.begin() + static_cast<std::ptrdiff_t>(i));
     }
@@ -1285,8 +1571,36 @@ void Runtime::exportStateSnapshot()
   s += "  \"optimalWorkers\": " + std::to_string(b.optimalWorkers) + ",\n";
   s += "  \"armySupply\": " + std::to_string(static_cast<int>(b.armySupply)) + ",\n";
   s += "  \"enemyArmySupplyVisible\": " + std::to_string(static_cast<int>(b.enemyArmySupplyVisible)) + ",\n";
+  s += "  \"enemyAirSupply\": " + std::to_string(static_cast<int>(b.enemyAirSupplyPeak)) + ",\n";
+  s += "  \"enemyRaces\": [";
+  {
+    bool first = true;
+    if (b.enemyHasTerran) { s += "\"Terran\""; first = false; }
+    if (b.enemyHasProtoss) { if (!first) s += ", "; s += "\"Protoss\""; first = false; }
+    if (b.enemyHasZerg) { if (!first) s += ", "; s += "\"Zerg\""; }
+  }
+  s += "],\n";
   s += std::string("  \"mode\": \"") + b.mode + "\",\n";
   s += std::string("  \"order\": \"") + b.order.kind + "\",\n";
+  s += std::string("  \"apmMode\": \"") + apm_.mode() + "\",\n";
+  s += "  \"apmCap\": " + std::to_string(apm_.cap()) + ",\n";
+  s += "  \"apm\": " + std::to_string(apm_.currentApm(b.frame)) + ",\n";
+  s += "  \"bwapiApm\": " + std::to_string(BWAPI::Broodwar->getAPM(false)) + ",\n";
+  s += "  \"apmDropped\": " + std::to_string(apm_.droppedWindow(b.frame)) + ",\n";
+  s += "  \"apmDroppedTotal\": " + std::to_string(apm_.droppedTotal()) + ",\n";
+  {
+    const char* phaseName = "idle";
+    switch (strikePhase_)
+    {
+      case StrikePhase::Rally:   phaseName = "rally"; break;
+      case StrikePhase::Advance: phaseName = "advance"; break;
+      case StrikePhase::Assault: phaseName = "assault"; break;
+      default:                   phaseName = "idle"; break;
+    }
+    s += std::string("  \"strikePhase\": \"") + phaseName + "\",\n";
+    s += "  \"strikeSupply\": " + std::to_string(static_cast<int>(lastStrikeSupply_ + 0.5)) + ",\n";
+    s += "  \"reserveSupply\": " + std::to_string(static_cast<int>(lastReserveSupply_ + 0.5)) + ",\n";
+  }
   s += "  \"armyCenter\": ";
   if (b.armyCenterValid)
     s += "[" + std::to_string(b.armyCenter.x) + ", " + std::to_string(b.armyCenter.y) + "],\n";
@@ -1491,6 +1805,45 @@ int Runtime::countOwn(BWAPI::UnitType type, bool includePending)
   return n;
 }
 
+// Computes total minerals & gas that must stay escrowed for builders already walking to their
+// sites. StarCraft does not deduct a building's cost until the worker physically arrives and
+// places the foundation, so spending those minerals in the meantime causes the arriving builder
+// to cancel the structure silently (especially on distant expansions).
+void Runtime::pendingBuildCost(int& outMinerals, int& outGas) const
+{
+  outMinerals = 0;
+  outGas = 0;
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self || pendingBuilds_.empty()) return;
+
+  for (size_t i = 0; i < pendingBuilds_.size(); ++i)
+  {
+    const PendingBuild& pb = pendingBuilds_[i];
+    if (!pb.type.isValid() || pb.type == BWAPI::UnitTypes::None || pb.type == BWAPI::UnitTypes::Unknown)
+      continue;
+
+    BWAPI::Unit w = nullptr;
+    bool foundationPlaced = false;
+    for (auto& u : self->getUnits())
+    {
+      if (!u || !u->exists()) continue;
+      if (u->getID() == pb.workerId) w = u;
+      if (!foundationPlaced && u->getType() == pb.type && !u->isCompleted() &&
+          pb.tile.isValid() && tileDist(u->getTilePosition(), pb.tile) <= 3.0)
+      {
+        foundationPlaced = true;
+      }
+    }
+    if (!w || foundationPlaced) continue;
+    if (w->getType().isBuilding()) continue;
+    BWAPI::Unit bu = w->getBuildUnit();
+    if (bu && bu->exists()) continue;
+
+    outMinerals += pb.type.mineralPrice();
+    outGas += pb.type.gasPrice();
+  }
+}
+
 // Strict placement check: bounds, buildable terrain, canBuildHere (resources / existing
 // buildings / creep) and an explicit scan for ANY ground unit standing on a footprint tile.
 // For a refinery the vespene geyser unit itself is allowed on the footprint.
@@ -1568,12 +1921,29 @@ bool Runtime::hasIdleProducerFor(BWAPI::UnitType type)
   if (bb_.countDone(producer) < needCount) return false;
   BWAPI::Player self = BWAPI::Broodwar->self();
   if (!self) return false;
+  BWAPI::UnitType requiredAddon = BWAPI::UnitTypes::None;
+  const std::map<BWAPI::UnitType, int>& reqs = type.requiredUnits();
+  for (std::map<BWAPI::UnitType, int>::const_iterator it = reqs.begin(); it != reqs.end(); ++it)
+  {
+    if (it->first.isValid() && it->first.isAddon())
+    {
+      requiredAddon = it->first;
+      break;
+    }
+  }
   int ready = 0;
   for (auto& u : self->getUnits())
   {
     if (!u || !u->exists()) continue;
     if (u->getType() != producer || !u->isCompleted()) continue;
-    if (!u->isTraining() && !u->isConstructing()) ++ready;
+    if (u->isTraining() || u->isConstructing()) continue;
+    if (requiredAddon != BWAPI::UnitTypes::None)
+    {
+      BWAPI::Unit addon = u->getAddon();
+      if (!addon || !addon->exists() || !addon->isCompleted() || addon->getType() != requiredAddon)
+        continue;
+    }
+    ++ready;
     if (ready >= needCount) return true;
   }
   return false;
@@ -1687,6 +2057,15 @@ bool Runtime::evalCond(const Json& n)
   }
   if (t == "threatAtLeast") return bb_.threatLevel >= n.get("level").asInt(1);
   if (t == "enemyArmySupplyAtLeast") return bb_.enemyArmySupplyVisible >= n.get("value").asNumber(0.0);
+  if (t == "enemyAirSupplyAtLeast") return std::max(bb_.enemyAirSupplyVisible, bb_.enemyAirSupplyPeak) >= n.get("value").asNumber(0.0);
+  if (t == "enemyRaceIs")
+  {
+    const std::string& race = n.get("race").asString();
+    if (race == "Terran") return bb_.enemyHasTerran;
+    if (race == "Protoss") return bb_.enemyHasProtoss;
+    if (race == "Zerg") return bb_.enemyHasZerg;
+    return false;
+  }
   if (t == "gameSecondsAtLeast") return bb_.seconds >= n.get("value").asNumber(0.0);
   if (t == "playerOrderIs") return bb_.playerOrder == n.get("value").asString();
 
@@ -2163,6 +2542,7 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
 void Runtime::tickPlan()
 {
   reloadPlanIfChanged();
+  reloadRuntimeConfigIfChanged(true);
   sample();
 
   if (!firstTickLogged_)
@@ -2242,6 +2622,52 @@ void Runtime::handleChatCommand(const std::string& raw)
     nodeLastRun_.clear();
     logLine("chat command: reload");
     reloadPlanIfChanged();
+    return;
+  }
+  if (low == "apm")
+  {
+    const int frame = BWAPI::Broodwar->getFrameCount();
+    const std::string capStr = apm_.isUnlimited() ? "unlimited" : std::to_string(apm_.cap());
+    const int cur = apm_.currentApm(frame);
+    logLine("chat command: apm -> " + apm_.mode() + " (" + std::to_string(cur) + "/" + capStr + ")");
+    if (!BWAPI::Broodwar->isReplay())
+      BWAPI::Broodwar->sendTextEx(false, "[%s] APM: %d / %s (%s)", kAiName, cur, capStr.c_str(), apm_.mode().c_str());
+    return;
+  }
+  if (low.size() > 4 && low.compare(0, 4, "apm ") == 0)
+  {
+    const std::string arg = toLowerAscii(trim(text.substr(4)));
+    if (arg == "normal")
+    {
+      setApmMode("normal", 300, true);
+      return;
+    }
+    if (arg == "pro")
+    {
+      setApmMode("pro", 550, true);
+      return;
+    }
+    if (arg == "berserk" || arg == "unlimit" || arg == "unlimited" || arg == "0")
+    {
+      setApmMode("berserk", 0, true);
+      return;
+    }
+    bool allDigits = !arg.empty();
+    for (size_t i = 0; i < arg.size(); ++i)
+    {
+      if (arg[i] < '0' || arg[i] > '9') { allDigits = false; break; }
+    }
+    if (allDigits)
+    {
+      const int n = std::atoi(arg.c_str());
+      if (n >= 60 && n <= 5000)
+      {
+        const std::string m = (n <= 350) ? "normal" : ((n <= 700) ? "pro" : "custom");
+        setApmMode(m, n, true);
+        return;
+      }
+    }
+    logLine("chat command: invalid apm arg '" + arg + "' (use normal|pro|berserk|60..5000)");
     return;
   }
   if (low.size() > 5 && low.compare(0, 5, "plan ") == 0)

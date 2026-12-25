@@ -453,7 +453,32 @@ exec.tick():
   - **`TerranStrategy.h/.cpp`**：无损承接人族 SimCity 集群选址、附属建筑建/快重试、残楼续建、自动维修、自动撒雷达、枪兵打针、坦克架起/收起、60 人口后双补给站并发。
   - **`ZergStrategy.h/.cpp`**：菌毯感知紧凑选址（遍历全部己方基地/二本/三本）、幼虫防饥饿门控（`allowWorkerTrain`，防止工蜂永久抢死战斗兵）、36 人口后双领主并发、虫族建筑与单位 Morph、地刺自动潜地/起身、领主随军反隐与残血回撤。
   - **`ProtossStrategy.h/.cpp`**：水晶电网感知选址（水晶塔优先开阔地并保持 5–7 格间距，耗电建筑围绕全部已完成水晶塔并检查 `hasPower`）、双圣堂合体（白球/黑球）、航母小飞机与金甲炮弹自动补充、OB 随军反隐、电兵心灵风暴（对 3+ 敌军集群自动释放）。
-- 聊天：`onSendText` 里 `reload`、`plan <name>` 为命令；其余文本与 `onReceiveText`（来自自己或盟友）解析为 `playerOrder`（60 秒过期）——ASCII 关键词 `attack/go`、`defend/come back`、`follow`、`hold/stop`、`assist/help`，以及 GBK 编码的中文关键词（进攻/回来/防守/跟我/停/协防）。
+- 空军威胁感知、科学球微操与人族 3BB+3VF+1VS / SK 对空分支（2026-12-25 第二十四轮）：
+  - **新增条件积木 `enemyAirSupplyAtLeast`**：同步写入 `contract/plan.schema.json`、`contract/blocks.json`、`editor/src/components/CondEditor.tsx`（及 `Irradiate` 枚举）与 `Runtime`；`sample()` 统计敌方空中威胁单位人口（排除领主/侦测器/小飞机/茧）并维护粘性峰值 `enemyAirSupplyPeak`（写入 `state.json` 的 `enemyAirSupply`），避免空军骚扰退入迷雾时反复切回导致抖动。
+  - **侦测器保护与科学球微操**：`issueCombatMove` 跳过无武器空中反隐单位（`Terran_Science_Vessel`、`Protoss_Observer`）；`TerranStrategy::microSpecialUnits` 每 24 帧调度科学球随军/追查隐形单位，每 36 帧自动对敌方生物单位施放 `Irradiate`（优先飞龙/地刺/守护者/雷兽/蝎子/电兵）或对受袭关键友军（坦克/护士/科学球/机器人）施放 `Defensive_Matrix`。
+  - **`plans/coop_terran.json` 升级**：标准运营线为 `2BB → 1VF+学院 → 3BB → 2矿 → 3VF+1VS (+控制塔/VA/科学设施)`；新增顶层 `enemyAirSupplyAtLeast(2)` 响应式 SK 对空分支（防空 + 1VS + 并行 2VS/+1VF+VA -> 3BB+3VF+2VS+VA + 科学球/女武神/机器人）。
+  - **敌方种族感知 `enemyRaceIs` 与 EMP 自动微操**：新增 `enemyRaceIs(Terran|Protoss|Zerg)` 条件积木（含随机种族侦察识别，输出 `state.json` 的 `enemyRaces`）及 `EMP_Shockwave` 科技枚举；`TerranStrategy::microSpecialUnits` 优先对 8 格内敌方施法者/护盾集群施放 `EMP_Shockwave`（`score >= 160`），其次 `Irradiate` / `Defensive_Matrix`；`plans/coop_terran.json` 在侦测到敌对神族时将 `EMP_Shockwave` 研究排在 `Irradiate` 之前。
+- 附属生产者精准匹配、雷车甩尾布雷与 3:1 雷车坦克配比（2026-12-25 第二十五轮）：
+  - **附属建筑生产者匹配**：`Runtime::hasIdleProducerFor` 校验 `requiredUnits()` 中的附属建筑（如车间/控制塔），防止空重工/空星港误判为可造坦克/科学球卡死 `ChTrain`；`Executor::cpp` 的 `tryTrain` 在无需附属建筑时优先调度空重工/空星港（留有车间的重工专职造坦克）。
+  - **4 帧微操节奏与雷车甩尾布雷**：`microSpecialUnits` 调至每 4 帧执行；`issueCombatMove` 在雷车布雷或 8 格内有地面敌军时交由 `TerranStrategy` 接管；`TerranStrategy` 对雷车实现冷却=0 秒回头开火、冷却中向后方（混合 25% 回基地/坦克方向）拉扯甩尾，并在敌军 2.5–6.5 格且周围 3.5 格无友军非雷车单位/建筑时安全前压布设蜘蛛雷。
+  - **`plans/coop_terran.json` 编制**：对虫族/神族启用 `雷车:坦克 = 3:1`（`9..18` 雷车 / `3..6` 坦克），研究 `Ion_Thrusters` 与 `Spider_Mines`；探测到空中威胁时配置与坦克同数量级（`3..6`）的歌利亚对空。
+- 三档手速模式（`ApmLimiter`）、`runtime-config.json` 热重载与 12 单位框选批指令（2026-12-25 第二十六轮）：
+  - **模式预设与配置热重载**：支持 `normal`（常规 300 APM）、`pro`（职业 550 APM，默认）、`berserk`（狂暴无限制，`apmCap=0`）；配置器切换模式时原子写入 `bwapi-data/AI/runtime-config.json`（`{"apmMode":"pro","apmCap":550}`），`Runtime` 启动及每次 `tickPlan`（约 0.5s）按 mtime 自动热重载。
+  - **滑窗 + 令牌桶双层限流与优先级分级**：60 秒（1440 帧）滑动窗口确保长期真实 APM 不越限，令牌桶平滑突发；`ApmPriority::Critical`（建造/训练/采气/研究/关键技能如 EMP/辐射/防护网/扫隐/埋雷/打针/心灵风暴/虫族变形）> `Standard`（补矿/维修/续建/大部队移动/坦克架起/探测随军）> `Micro`（雷车高频甩尾）。手速吃紧时先降频微操，绝不卡死运营。
+  - **12 单位 `BWAPI::Unitset` 批指令**：`Executor::issueBatchedCombatMove` 按星际 1 真实编队上限每 12 个战斗单位合并为一次 `Unitset::attack` / `Unitset::move`，大幅节省团战 APM。
+  - **局内聊天指令与状态输出**：公屏支持 `apm`（查询）、`apm normal`、`apm pro`、`apm berserk`（或 `unlimit`/`0`）、`apm <60..5000>`；`state.json` 新增 `apmMode / apmCap / apm / bwapiApm / apmDropped / apmDroppedTotal`，`MainWindow` 与 `HudWindow` 实时展示。
+- 编辑器入口、建造工人分级与生化配比优化（2026-12-25 第二十七轮）：
+  - **配置器编辑器入口**：`MainWindow` 新增「可视化编辑器」按钮（检测 `localhost:5173` 在线直接开浏览器，否则拉起 `tools/start-editor.ps1` 并自动打开）。
+  - **建造工人选择分级（`tryBuildStructure`）**：跳过维修中农民，按 `空闲空手 (0) > 非采气空手（走矿优先于正挖矿）(100000) > 背矿非采气 (300000) > 采气空手 (500000) > 背气 (700000)` 分层选最近工人，减少采气中断与丢矿。
+  - **`plans/coop_terran.json` 护士/火兵规则**：所有分支（`defend` / `attack+assist` / `develop`）的 `Terran_Medic` 均须学院完成且已完成 `Terran_Marine >= 7` 后再造；对敌方 `Zerg` 时紧随护士配置同数量的 `Terran_Firebat`。
+- 在途建造资金托管与二矿探路防自堵（2026-12-25 第二十八轮）：
+  - **在途建造资金托管（`Runtime::pendingBuildCost`）**：星际 1 在农民抵达工地落基前不会扣钱，此前分矿农民走路途中 400 矿被 `ChBuild`/`ChTrain`/`ChResearch` 花掉导致到点取消开矿（同时引发中期 VF/BB/VS 连环取消）。现 `tryBuildStructure`、`tryTrain`、`tryResearch` 与 `ZergStrategy::tryTrainSpecial` 统一扣除尚未落基的在途建造矿气（`< 6` 农民时仍不阻塞紧急补农民）。
+  - **二矿全占地视野检查与外围探路**：改为检查完整 `w×h` 占地格是否全部 `isExplored`，未全开时把探路农民派到分矿中心朝主矿偏移 4 格的外围（用 7 格视野照亮全地块且不踩在基地落点上）；`pendingBuilds_` 取消日志同步输出原因（`worker_dead`/`timeout`/`switched_build`/`order_dropped`）及当前存款/所需矿气。
+- 双编队波次增援、副矿/隘口驻防与高地集群推进（2026-12-25 第二十九轮）：
+  - **反添油双编队（`strikeSquadIds_` vs `reserveUnits`）**：后方新造单位默认归入预备队驻守副矿外围或主矿高地隘口（`computeHomeGuardPos`），不再逐个穿过全图送死；仅在突击队尚在守卫点 16 格内，或预备队攒够完整增援波次（`>= 12` 人口，175+ 人口后期 `>= 8`）时整波并入突击队；突击队战损至 `< 5` 人口时自动撤回守卫点重组。
+  - **高地迂回集群与决战集结（`StrikePhase`）**：远距离转移（`> 20` 格）按 14 格步长结合侧翼偏移（`strikeFlankSign_` 每波交替）挑选高地路径点推进；行军队形拉长或接敌 12–22 格前自动在高地 `Rally` 集结（硬超时 5–6s、冷却 12–15s，13 格内遇敌立即切 `Assault` 开打）；家里受袭时若预备队足以独自化解骚扰，前线突击队继续稳守高地不盲目回拉。
+  - **状态输出与随军反隐对齐**：`sample()` 在突击队存活 ≥ 3 单位时以突击队重心作为 `armyCenter`（确保科学球/OB/领主跟随前线主战群）；`state.json` 新增 `strikePhase / strikeSupply / reserveSupply`。
+- 聊天：`onSendText` 里 `reload`、`plan <name>`、`apm ...` 为命令；其余文本与 `onReceiveText`（来自自己或盟友）解析为 `playerOrder`（60 秒过期）——ASCII 关键词 `attack/go`、`defend/come back`、`follow`、`hold/stop`、`assist/help`，以及 GBK 编码的中文关键词（进攻/回来/防守/跟我/停/协防）。
 - 日志：`bwapi-data/write/scai.log`（plan loaded、mode/order 变更、playerOrder、game end、player left）；`bwapi-data/write/plan-errors.log`（缺失/解析失败/未知积木，按 key 去重）。
 - 部署：`bwapi-data/AI/Mph.StarCraft1.AIProject.dll`；方案 `bwapi-data/AI/plans/coop_terran.json`（来自 `plans/coop_terran.json`）；`bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/Mph.StarCraft1.AIProject.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。
 

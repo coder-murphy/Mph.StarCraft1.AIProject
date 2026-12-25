@@ -2,6 +2,7 @@
 
 #include <BWAPI.h>
 
+#include <deque>
 #include <map>
 #include <memory>
 #include <set>
@@ -38,6 +39,42 @@ struct Order
 
 enum class DemandKind { None, BuildStructure, TrainUnit, AssignGas, Research };
 enum class BuildPlacement { NearBase, Geyser, Expansion };
+enum class StrikePhase { Idle = 0, Rally = 1, Advance = 2, Assault = 3 };
+
+// Priority tiers for APM throttling so macro, supply, and spells are never starved by micro.
+enum class ApmPriority { Critical = 0, Standard = 1, Micro = 2 };
+
+// Hybrid sliding-window + token-bucket APM limiter.
+// Modes: "normal" (default 300 APM), "pro" (default 550 APM), "berserk" (unlimited, cap_ == 0).
+class ApmLimiter
+{
+public:
+  ApmLimiter();
+
+  void reset(int frame = 0);
+  void setMode(const std::string& mode, int cap, int frame);
+  void update(int frame);
+  bool allow(int frame, ApmPriority prio);
+  void commit(int frame);
+
+  int currentApm(int frame);
+  int droppedWindow(int frame);
+  int droppedTotal() const { return droppedTotal_; }
+  const std::string& mode() const { return mode_; }
+  int cap() const { return cap_; }
+  bool isUnlimited() const { return cap_ <= 0; }
+
+private:
+  double maxBurst() const;
+
+  std::string mode_;
+  int cap_;
+  std::deque<int> actionFrames_;
+  std::deque<int> droppedFrames_;
+  double tokens_;
+  int lastRefillFrame_;
+  int droppedTotal_;
+};
 
 // A production demand produced by a production-tree leaf and executed by Executor.
 struct Demand
@@ -94,6 +131,11 @@ struct PlayerState
   int workers;
   double armySupply;
   double enemyArmySupplyVisible;
+  double enemyAirSupplyVisible;
+  double enemyAirSupplyPeak;
+  bool enemyHasTerran;
+  bool enemyHasProtoss;
+  bool enemyHasZerg;
   int threatLevel;
 
   double lastDamagedSelf;
@@ -198,6 +240,14 @@ public:
   void logOnce(const std::string& key, const std::string& msg);
   int countOwn(BWAPI::UnitType type, bool includePending);
   bool prereqsMet(BWAPI::UnitType type);
+  void pendingBuildCost(int& outMinerals, int& outGas) const;
+  int groundDistTiles(const BWAPI::TilePosition& tp, int w = 1, int h = 1) const;
+
+  // APM throttling & mode control.
+  bool allowAction(ApmPriority prio);
+  void commitAction();
+  void setApmMode(const std::string& mode, int cap, bool announce);
+  const ApmLimiter& apmLimiter() const { return apm_; }
 
   // Strict placement check for a building footprint: map bounds, buildable terrain, canBuildHere
   // (resources / creep / existing buildings), AND no ground unit standing on any footprint tile.
@@ -223,6 +273,19 @@ public:
   // building for a few seconds so units do not ping-pong between the front and rally point.
   BWAPI::Position defendAnchor_;
   int defendAnchorUntilFrame_;
+
+  // 2-squad wave reinforcement & high-ground cohesion staging (prevents 1-by-1 trickle attacks).
+  std::set<int> strikeSquadIds_;
+  StrikePhase strikePhase_;
+  BWAPI::Position strikeRallyPos_;
+  int strikeRegroupUntilFrame_;
+  int strikeNextRegroupFrame_;
+  int strikeFlankSign_;
+  double lastStrikeSupply_;
+  double lastReserveSupply_;
+  BWAPI::Position homeGuardPos_;
+  int homeGuardCacheFrame_;
+  size_t homeGuardDepotCount_;
 
   // Anti-contention: workers already dispatched to construct something. The structure does not
   // exist until the SCV/Probe arrives, so without this reservation every evaluation would send
@@ -269,12 +332,12 @@ public:
 private:
   // plan
   bool reloadPlanIfChanged();
+  bool reloadRuntimeConfigIfChanged(bool announce);
   bool loadPlanFile();
   void tickPlan();
   void sample();
   void refreshExpansionSites();
   void ensureGroundDistFromMain(const BWAPI::TilePosition& origin);
-  int groundDistTiles(const BWAPI::TilePosition& tp, int w = 1, int h = 1) const;
   void exportStateSnapshot();
   void exportBlackBox();
   void resetRuntime();
@@ -303,6 +366,9 @@ private:
   std::string planPath_;
   unsigned long long planMtime_;
   bool planMissingLogged_;
+  ApmLimiter apm_;
+  std::string runtimeConfigPath_;
+  unsigned long long runtimeConfigMtime_;
   Profile profile_;
   int evalEvery_;
   PlayerState bb_;

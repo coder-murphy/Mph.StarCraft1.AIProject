@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -13,6 +14,9 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(3) };
     private string? _clientDir;
     private HudWindow? _hud;
+    private bool _initializing = true;
+    private string _apmMode = "pro";
+    private int _apmCap = 550;
 
     public MainWindow()
     {
@@ -65,28 +69,114 @@ public partial class MainWindow : Window
             if (File.Exists(ConfigPath))
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(ConfigPath));
-                if (doc.RootElement.TryGetProperty("clientDir", out var v))
+                var root = doc.RootElement;
+                if (root.TryGetProperty("clientDir", out var v))
                     _clientDir = v.GetString();
+                if (root.TryGetProperty("apmMode", out var mv))
+                {
+                    var m = (mv.GetString() ?? "").Trim().ToLowerInvariant();
+                    if (m is "normal" or "pro" or "berserk")
+                        _apmMode = m;
+                }
+                if (root.TryGetProperty("apmCap", out var cv) && cv.TryGetInt32(out var cap))
+                    _apmCap = cap;
             }
         }
         catch
         {
             // ignore broken config
         }
+
+        (_apmMode, _apmCap) = _apmMode switch
+        {
+            "normal" => ("normal", _apmCap > 0 ? _apmCap : 300),
+            "berserk" => ("berserk", 0),
+            _ => ("pro", _apmCap > 0 ? _apmCap : 550),
+        };
+
         ClientDirBox.Text = _clientDir ?? "";
+        if (_apmMode == "normal") ApmNormalRadio.IsChecked = true;
+        else if (_apmMode == "berserk") ApmBerserkRadio.IsChecked = true;
+        else ApmProRadio.IsChecked = true;
+        _initializing = false;
     }
 
     private void SaveConfig()
     {
         try
         {
-            var json = JsonSerializer.Serialize(new { clientDir = _clientDir ?? "" },
-                new JsonSerializerOptions { WriteIndented = true });
+            var json = JsonSerializer.Serialize(new
+            {
+                clientDir = _clientDir ?? "",
+                apmMode = _apmMode,
+                apmCap = _apmCap
+            }, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(ConfigPath, json);
         }
         catch
         {
             // non-fatal
+        }
+    }
+
+    private string ApmDisplayLabel() => _apmMode switch
+    {
+        "normal" => $"常规模式 ({_apmCap} APM)",
+        "berserk" => "狂暴模式 (Unlimit)",
+        _ => $"职业模式 ({_apmCap} APM)",
+    };
+
+    private bool WriteRuntimeConfig(string clientDir, out string? error)
+    {
+        error = null;
+        try
+        {
+            var bwapiData = Path.Combine(clientDir, "bwapi-data");
+            if (!Directory.Exists(bwapiData))
+            {
+                error = "未找到 bwapi-data 目录";
+                return false;
+            }
+            var aiDir = Path.Combine(bwapiData, "AI");
+            Directory.CreateDirectory(aiDir);
+            var dest = Path.Combine(aiDir, "runtime-config.json");
+            var tmp = dest + ".tmp";
+            var json = JsonSerializer.Serialize(new
+            {
+                apmMode = _apmMode,
+                apmCap = _apmCap
+            }, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(tmp, json, new UTF8Encoding(false));
+            File.Move(tmp, dest, overwrite: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private void ApmMode_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        if (sender == ApmNormalRadio) { _apmMode = "normal"; _apmCap = 300; }
+        else if (sender == ApmBerserkRadio) { _apmMode = "berserk"; _apmCap = 0; }
+        else if (sender == ApmProRadio) { _apmMode = "pro"; _apmCap = 550; }
+        else return;
+
+        SaveConfig();
+        var dir = ClientDirBox.Text?.Trim() ?? "";
+        if (dir.Length > 0 && Directory.Exists(Path.Combine(dir, "bwapi-data")))
+        {
+            if (WriteRuntimeConfig(dir, out var err))
+                StatusText.Text = $"已切换手速：{ApmDisplayLabel()}（已写入 runtime-config.json，局内约 0.5 秒热生效）。";
+            else
+                StatusText.Text = $"手速已保存：{ApmDisplayLabel()}，但写入 runtime-config.json 失败：{err}";
+        }
+        else
+        {
+            StatusText.Text = $"手速已设为：{ApmDisplayLabel()}（选择客户端目录或部署时自动同步）。";
         }
     }
 
@@ -103,6 +193,8 @@ public partial class MainWindow : Window
             _clientDir = dlg.FolderName;
             ClientDirBox.Text = _clientDir;
             SaveConfig();
+            if (Directory.Exists(Path.Combine(_clientDir, "bwapi-data")))
+                WriteRuntimeConfig(_clientDir, out _);
             _hud?.UpdateClientDir(_clientDir);
             RefreshState();
         }
@@ -173,6 +265,8 @@ public partial class MainWindow : Window
             if (File.Exists(plan))
                 File.Copy(plan, Path.Combine(plansDir, "coop_terran.json"), overwrite: true);
 
+            WriteRuntimeConfig(dir, out var cfgErr);
+
             var ini = Path.Combine(bwapiData, "bwapi.ini");
             if (File.Exists(ini))
             {
@@ -185,9 +279,10 @@ public partial class MainWindow : Window
                     File.WriteAllText(ini, text);
                 }
             }
+            var apmNote = cfgErr == null ? $"，手速：{ApmDisplayLabel()}" : $"（runtime-config 写入失败：{cfgErr}）";
             StatusText.Text = dllPending
-                ? $"方案已更新；DLL 被游戏占用，新文件已放到 {destDll}.new（关掉游戏后重试部署）。"
-                : $"部署完成：{destDll}";
+                ? $"方案已更新{apmNote}；DLL 被游戏占用，新文件已放到 {destDll}.new（关掉游戏后重试部署）。"
+                : $"部署完成：{destDll}{apmNote}";
         }
         catch (Exception ex)
         {
@@ -255,6 +350,64 @@ public partial class MainWindow : Window
         StatusText.Text = "已打开侧边态势窗（首次打开自动贴靠星际右侧，不会跟随游戏移动；可点右上角图标手动重新贴靠）。";
     }
 
+    private static bool IsLocalPortOpen(int port, int timeoutMs = 150)
+    {
+        try
+        {
+            using var client = new TcpClient();
+            var task = client.ConnectAsync("127.0.0.1", port);
+            return task.Wait(timeoutMs) && client.Connected;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void OpenEditor_Click(object sender, RoutedEventArgs e)
+    {
+        const int port = 5173;
+        const string url = "http://localhost:5173";
+        try
+        {
+            if (IsLocalPortOpen(port))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url)
+                {
+                    UseShellExecute = true
+                });
+                StatusText.Text = $"可视化编辑器已在运行，已在浏览器打开 {url}。";
+                return;
+            }
+
+            var repo = FindRepoRoot();
+            if (repo == null)
+            {
+                StatusText.Text = "找不到仓库根目录（请从仓库内的构建输出目录运行配置器）。";
+                return;
+            }
+            var script = Path.Combine(repo, "tools", "start-editor.ps1");
+            if (!File.Exists(script))
+            {
+                StatusText.Text = $"未找到编辑器启动脚本：{script}";
+                return;
+            }
+
+            SaveConfig();
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("powershell.exe")
+            {
+                Arguments = $"-NoExit -ExecutionPolicy Bypass -File \"{script}\" -Port {port}",
+                WorkingDirectory = repo,
+                UseShellExecute = true
+            });
+            StatusText.Text = $"正在启动可视化积木编辑器（{url}），请稍候浏览器自动打开...";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "启动可视化编辑器失败：" + ex.Message;
+        }
+    }
+
     // ---------------------------------------------------------------- state panel
 
     private void RefreshState()
@@ -281,6 +434,12 @@ public partial class MainWindow : Window
             sb.AppendLine($"工兵     : {G("workers")} (采矿 {G("mineralWorkers")}, 采气 {G("gasWorkers")}, 空闲 {G("idleWorkers")})");
             sb.AppendLine($"军队人口 : {G("armySupply")}   威胁: {G("threatLevel")}");
             sb.AppendLine($"模式     : {G("mode")}   指令: {G("order")}");
+            if (r.TryGetProperty("apmMode", out _))
+            {
+                var cap = r.TryGetProperty("apmCap", out var capEl) && capEl.TryGetInt32(out var cn) ? cn : 0;
+                var capStr = cap > 0 ? cap.ToString() : "∞";
+                sb.AppendLine($"APM      : {G("apm")} / {capStr} ({G("apmMode")})  BWAPI:{G("bwapiApm")}  限流:{G("apmDropped")}");
+            }
             if (r.TryGetProperty("unfinished", out var uf) && uf.ValueKind == JsonValueKind.Array)
                 sb.AppendLine($"未完工建筑: {uf.GetArrayLength()}");
             if (r.TryGetProperty("expansionSites", out var es) && es.ValueKind == JsonValueKind.Array)

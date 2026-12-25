@@ -17,7 +17,8 @@ bool tryBuildStructure(Runtime& rt, const Demand& d);
 bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG);
 bool tryAssignGas(Runtime& rt, const Demand& d);
 bool tryResearch(Runtime& rt, const Demand& d);
-void issueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Position& target, bool forceMove);
+bool shouldIssueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Position& target, bool forceMove);
+void issueBatchedCombatMove(Runtime& rt, const std::vector<BWAPI::Unit>& units, const BWAPI::Position& target, bool forceMove);
 void issueArmyOrder(Runtime& rt, const Order& o);
 void manageWorkers(Runtime& rt);
 
@@ -264,12 +265,9 @@ void Executor::tick(Runtime& rt)
     }
   }
 
-  // Race-specialized base maintenance & unit micro (every 12 frames).
-  if (frame % 12 == 0)
-  {
-    rt.raceStrategy().maintainBase(rt);
-    rt.raceStrategy().microSpecialUnits(rt);
-  }
+  // Race-specialized base maintenance (12f) and unit micro (4f for crisp Vulture kiting).
+  if (frame % 12 == 0) rt.raceStrategy().maintainBase(rt);
+  if (frame % 4 == 0) rt.raceStrategy().microSpecialUnits(rt);
 
   // Keep idle workers mining & evenly split across mineral patches (every 6 frames).
   if (frame % 6 == 0) manageWorkers(rt);
@@ -318,7 +316,8 @@ void manageWorkers(Runtime& rt)
 
     if (u->isCarryingMinerals() || u->isCarryingGas())
     {
-      u->returnCargo();
+      if (!rt.allowAction(ApmPriority::Standard)) break;
+      if (u->returnCargo()) rt.commitAction();
       continue;
     }
 
@@ -357,12 +356,17 @@ void manageWorkers(Runtime& rt)
     BWAPI::Unit pick = bestNearDepot ? bestNearDepot : bestAny;
     if (pick)
     {
-      u->gather(pick);
-      assignedCount[pick->getID()] += 1;
+      if (!rt.allowAction(ApmPriority::Standard)) break;
+      if (u->gather(pick))
+      {
+        rt.commitAction();
+        assignedCount[pick->getID()] += 1;
+      }
     }
     else if (rt.bb().selfBase.isValid())
     {
-      u->move(baseCenter(rt.bb().selfBase));
+      if (!rt.allowAction(ApmPriority::Standard)) break;
+      if (u->move(baseCenter(rt.bb().selfBase))) rt.commitAction();
     }
   }
 }
@@ -391,9 +395,13 @@ bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG)
     return rt.raceStrategy().tryTrainSpecial(rt, d, reserveM, reserveG);
 
   // Never block early worker production when economy is still tiny (< 8 workers).
+  // Escrow cost of in-flight walking builders so arriving SCVs/Probes/Drones still have funds.
+  int pendM = 0, pendG = 0;
+  if (!(type.isWorker() && rt.bb().workers < 6))
+    rt.pendingBuildCost(pendM, pendG);
   const bool applyReserve = !(type.isWorker() && rt.bb().workers < 8);
-  const int effMinerals = self->minerals() - (applyReserve ? reserveM : 0);
-  const int effGas = self->gas() - (applyReserve ? reserveG : 0);
+  const int effMinerals = self->minerals() - pendM - (applyReserve ? reserveM : 0);
+  const int effGas = self->gas() - pendG - (applyReserve ? reserveG : 0);
   if (effMinerals < type.mineralPrice() || effGas < type.gasPrice()) return false;
   if (type.isWorker() && BWAPI::Broodwar->getFrameCount() - rt.lastWorkerTrainFrame_ < 12) return false;
   if (type.supplyRequired() > 0 && self->supplyUsed() + type.supplyRequired() > self->supplyTotal()) return false;
@@ -402,13 +410,45 @@ bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG)
   const BWAPI::UnitType producer = type.whatBuilds().first;
   if (!producer.isValid() || producer == BWAPI::UnitTypes::Unknown || producer == BWAPI::UnitTypes::None) return false;
 
+  BWAPI::UnitType requiredAddon = BWAPI::UnitTypes::None;
+  const std::map<BWAPI::UnitType, int>& reqs = type.requiredUnits();
+  for (std::map<BWAPI::UnitType, int>::const_iterator it = reqs.begin(); it != reqs.end(); ++it)
+  {
+    if (it->first.isValid() && it->first.isAddon())
+    {
+      requiredAddon = it->first;
+      break;
+    }
+  }
+
+  BWAPI::Unit picked = nullptr;
   for (auto& u : self->getUnits())
   {
     if (!u || !u->exists()) continue;
     if (u->getType() != producer || !u->isCompleted()) continue;
     if (u->isConstructing() || u->isTraining()) continue;
-    if (u->train(type))
+    BWAPI::Unit addon = u->getAddon();
+    if (requiredAddon != BWAPI::UnitTypes::None)
     {
+      if (!addon || !addon->exists() || !addon->isCompleted() || addon->getType() != requiredAddon)
+        continue;
+      picked = u;
+      break;
+    }
+    // Prefer a bare producer first so addon-equipped Factories/Starports stay free for Tanks/Vessels.
+    if (!addon && producer.canBuildAddon())
+    {
+      picked = u;
+      break;
+    }
+    if (!picked) picked = u;
+  }
+  if (picked)
+  {
+    if (!rt.allowAction(ApmPriority::Critical)) return false;
+    if (picked->train(type))
+    {
+      rt.commitAction();
       if (type.isWorker()) rt.lastWorkerTrainFrame_ = BWAPI::Broodwar->getFrameCount();
       rt.recordEvent("cmd: train " + type.getName());
       return true;
@@ -427,7 +467,9 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
   const std::string tname = type.getName();
   const std::string place = (d.placement == BuildPlacement::Geyser) ? "geyser"
                           : (d.placement == BuildPlacement::Expansion) ? "expand" : "near";
-  if (!canAfford(self, type)) return false;
+  int pendM = 0, pendG = 0;
+  rt.pendingBuildCost(pendM, pendG);
+  if (self->minerals() - pendM < type.mineralPrice() || self->gas() - pendG < type.gasPrice()) return false;
   if (!rt.prereqsMet(type))
   {
     rt.logOnce("build:" + tname + ":prereq", "exec: cannot start " + tname + " (prerequisites not met)");
@@ -480,20 +522,50 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
     return false;
   }
 
-  // Pick a builder worker: prefer an idle worker, otherwise one gathering minerals/gas.
+  // Pick a builder worker: strongly prefer empty-handed, non-gas workers so we neither stall
+  // gas income nor throw away carried cargo.
+  //   Tier 0 (0)      : idle & empty-handed
+  //   Tier 1 (100000) : non-gas, empty-handed (+2000 if actively mining vs walking to patch)
+  //   Tier 2 (300000) : non-gas, carrying minerals
+  //   Tier 3 (500000) : gathering gas, empty-handed
+  //   Tier 4 (700000) : carrying gas
   const BWAPI::Position targetPos(target);
   BWAPI::Unit worker = nullptr;
   int bestScore = 0x7fffffff;
   for (auto& u : self->getUnits())
   {
     if (!u || !u->exists()) continue;
-    if (!u->getType().isWorker() || !u->isCompleted() || u->isConstructing()) continue;
+    if (!u->getType().isWorker() || !u->isCompleted() || u->isConstructing() || u->isRepairing()) continue;
     if (isWorkerReserved(rt, u->getID())) continue;
-    const bool available = u->isIdle() || u->isGatheringMinerals() || u->isGatheringGas() ||
-                           u->isCarryingMinerals() || u->isCarryingGas();
+    const bool carryingMin = u->isCarryingMinerals();
+    const bool carryingGas = u->isCarryingGas();
+    const bool gatheringGas = u->isGatheringGas();
+    const bool available = u->isIdle() || u->isGatheringMinerals() || gatheringGas || carryingMin || carryingGas;
     if (!available) continue;
-    int score = u->getDistance(targetPos);
-    if (u->isIdle()) score -= 100000;
+
+    int tierBase = 700000;
+    if (carryingGas)
+    {
+      tierBase = 700000;
+    }
+    else if (gatheringGas)
+    {
+      tierBase = 500000;
+    }
+    else if (carryingMin)
+    {
+      tierBase = 300000;
+    }
+    else if (u->isIdle())
+    {
+      tierBase = 0;
+    }
+    else
+    {
+      tierBase = 100000 + (u->getOrder() == BWAPI::Orders::MiningMinerals ? 2000 : 0);
+    }
+
+    const int score = tierBase + u->getDistance(targetPos);
     if (score < bestScore)
     {
       bestScore = score;
@@ -506,24 +578,65 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
     return false;
   }
 
-  // Reveal unexplored expansion sites before issuing build() to avoid Unbuildable_Location.
-  if (d.placement == BuildPlacement::Expansion && !BWAPI::Broodwar->isExplored(target))
+  // Reveal the full expansion footprint before issuing build() to avoid Unbuildable_Location.
+  // Stand ~4 tiles outside the footprint (toward main base) so the worker's 7-tile sight reveals
+  // all 4x3 tiles without physically blocking the Command Center placement spot.
+  if (d.placement == BuildPlacement::Expansion)
   {
-    const int frame = BWAPI::Broodwar->getFrameCount();
-    if (frame - rt.expandScoutFrame_ >= 360)
+    bool allExplored = true;
+    for (int dy = 0; dy < type.tileHeight() && allExplored; ++dy)
     {
-      rt.expandScoutFrame_ = frame;
-      worker->move(tileToCenter(target, type.tileWidth(), type.tileHeight()));
-      rt.logOnce("expand:scout:" + std::to_string(target.x) + "," + std::to_string(target.y),
-                 "exec: scouting unexplored expansion site (" + std::to_string(target.x) + "," + std::to_string(target.y) + ")");
-      rt.recordEvent("cmd: scout expansion (" + std::to_string(target.x) + "," + std::to_string(target.y) +
-                     ") by worker#" + std::to_string(worker->getID()));
+      for (int dx = 0; dx < type.tileWidth(); ++dx)
+      {
+        if (!BWAPI::Broodwar->isExplored(target.x + dx, target.y + dy))
+        {
+          allExplored = false;
+          break;
+        }
+      }
     }
-    return true;
+    if (!allExplored)
+    {
+      const int frame = BWAPI::Broodwar->getFrameCount();
+      if (frame - rt.expandScoutFrame_ >= 360)
+      {
+        BWAPI::Position scoutPos = tileToCenter(target, type.tileWidth(), type.tileHeight());
+        if (mainBase.isValid())
+        {
+          const BWAPI::Position center = scoutPos;
+          const BWAPI::Position mainPos = baseCenter(mainBase);
+          const double vx = static_cast<double>(mainPos.x - center.x);
+          const double vy = static_cast<double>(mainPos.y - center.y);
+          const double vl = std::sqrt(vx * vx + vy * vy);
+          if (vl > 32.0)
+          {
+            const int mapPxW = BWAPI::Broodwar->mapWidth() * 32;
+            const int mapPxH = BWAPI::Broodwar->mapHeight() * 32;
+            const int sx = std::max(64, std::min(mapPxW - 64, center.x + static_cast<int>((vx / vl) * (4.0 * 32.0))));
+            const int sy = std::max(64, std::min(mapPxH - 64, center.y + static_cast<int>((vy / vl) * (4.0 * 32.0))));
+            const BWAPI::Position outside(sx, sy);
+            if (outside.isValid()) scoutPos = outside;
+          }
+        }
+        if (!rt.allowAction(ApmPriority::Standard)) return false;
+        if (worker->move(scoutPos))
+        {
+          rt.commitAction();
+          rt.expandScoutFrame_ = frame;
+          rt.logOnce("expand:scout:" + std::to_string(target.x) + "," + std::to_string(target.y),
+                     "exec: scouting unexplored expansion site (" + std::to_string(target.x) + "," + std::to_string(target.y) + ")");
+          rt.recordEvent("cmd: scout expansion (" + std::to_string(target.x) + "," + std::to_string(target.y) +
+                         ") by worker#" + std::to_string(worker->getID()));
+        }
+      }
+      return true;
+    }
   }
 
+  if (!rt.allowAction(ApmPriority::Critical)) return false;
   if (worker->build(type, target))
   {
+    rt.commitAction();
     Runtime::PendingBuild pb;
     pb.type = type;
     pb.tile = target;
@@ -604,8 +717,10 @@ bool tryAssignGas(Runtime& rt, const Demand& d)
     }
   }
   if (!nearest) return false;
+  if (!rt.allowAction(ApmPriority::Critical)) return false;
   if (worker->gather(nearest))
   {
+    rt.commitAction();
     rt.recordEvent("cmd: assign gas worker#" + std::to_string(worker->getID()));
     return true;
   }
@@ -617,10 +732,13 @@ bool tryResearch(Runtime& rt, const Demand& d)
   BWAPI::Player self = BWAPI::Broodwar->self();
   if (!self) return false;
 
+  int pendM = 0, pendG = 0;
+  rt.pendingBuildCost(pendM, pendG);
+
   if (d.tech != BWAPI::TechTypes::None && d.tech != BWAPI::TechTypes::Unknown)
   {
     if (self->hasResearched(d.tech) || self->isResearching(d.tech)) return true;
-    if (self->minerals() < d.tech.mineralPrice() || self->gas() < d.tech.gasPrice()) return false;
+    if (self->minerals() - pendM < d.tech.mineralPrice() || self->gas() - pendG < d.tech.gasPrice()) return false;
     const BWAPI::UnitType producer = d.tech.whatResearches();
     if (!producer.isValid()) return false;
     for (auto& u : self->getUnits())
@@ -628,7 +746,8 @@ bool tryResearch(Runtime& rt, const Demand& d)
       if (!u || !u->exists()) continue;
       if (u->getType() != producer || !u->isCompleted()) continue;
       if (!u->isIdle()) continue;
-      if (u->research(d.tech)) { rt.recordEvent("cmd: research " + d.label); return true; }
+      if (!rt.allowAction(ApmPriority::Critical)) return false;
+      if (u->research(d.tech)) { rt.commitAction(); rt.recordEvent("cmd: research " + d.label); return true; }
       rt.recordEvent("fail: research " + d.label + " err=" + BWAPI::Broodwar->getLastError().c_str());
     }
     return false;
@@ -638,7 +757,7 @@ bool tryResearch(Runtime& rt, const Demand& d)
   {
     if (self->getUpgradeLevel(d.upgrade) > 0 || self->isUpgrading(d.upgrade)) return true;
     const int lvl = self->getUpgradeLevel(d.upgrade) + 1;
-    if (self->minerals() < d.upgrade.mineralPrice(lvl) || self->gas() < d.upgrade.gasPrice(lvl)) return false;
+    if (self->minerals() - pendM < d.upgrade.mineralPrice(lvl) || self->gas() - pendG < d.upgrade.gasPrice(lvl)) return false;
     const BWAPI::UnitType producer = d.upgrade.whatUpgrades();
     if (!producer.isValid()) return false;
     for (auto& u : self->getUnits())
@@ -646,7 +765,8 @@ bool tryResearch(Runtime& rt, const Demand& d)
       if (!u || !u->exists()) continue;
       if (u->getType() != producer || !u->isCompleted()) continue;
       if (!u->isIdle()) continue;
-      if (u->upgrade(d.upgrade)) { rt.recordEvent("cmd: research " + d.label); return true; }
+      if (!rt.allowAction(ApmPriority::Critical)) return false;
+      if (u->upgrade(d.upgrade)) { rt.commitAction(); rt.recordEvent("cmd: research " + d.label); return true; }
       rt.recordEvent("fail: research " + d.label + " err=" + BWAPI::Broodwar->getLastError().c_str());
     }
     return false;
@@ -654,26 +774,44 @@ bool tryResearch(Runtime& rt, const Demand& d)
   return true;
 }
 
-// Issues a decisive, non-jittery move or attack-move to a single combat unit.
+// Checks whether a combat unit should receive a fresh move or attack-move order.
 // Never cancels an active attack frame, interrupts a unit already engaging an enemy in range,
 // interrupts a Medic actively healing, moves a sieged Tank / burrowed Lurker, or re-spams
 // AttackMove toward the same target area.
-void issueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Position& target, bool forceMove)
+bool shouldIssueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Position& target, bool forceMove)
 {
-  if (!u || !u->exists() || !target.isValid()) return;
-  if (u->isSieged() || u->isBurrowed()) return;
-  if (u->isAttackFrame() || u->isStartingAttack()) return;
+  if (!u || !u->exists() || !target.isValid()) return false;
+  if (u->isSieged() || u->isBurrowed()) return false;
+  const BWAPI::UnitType ut = u->getType();
+  if (ut == BWAPI::UnitTypes::Terran_Science_Vessel || ut == BWAPI::UnitTypes::Protoss_Observer) return false;
+  if (u->isAttackFrame() || u->isStartingAttack()) return false;
 
   const BWAPI::Order ord = u->getOrder();
-  if (ord == BWAPI::Orders::MedicHeal) return;
+  if (ord == BWAPI::Orders::MedicHeal) return false;
+
+  // Let TerranStrategy own Vulture engagement kiting and mine deployment.
+  if (ut == BWAPI::UnitTypes::Terran_Vulture)
+  {
+    if (ord == BWAPI::Orders::PlaceMine) return false;
+    for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+    {
+      if (!e || e->isDefeated()) continue;
+      for (auto& eu : e->getUnits())
+      {
+        if (!eu || !eu->exists()) continue;
+        const BWAPI::UnitType et = eu->getType();
+        if (et.isFlyer() || et.isBeacon() || et.isSpecialBuilding()) continue;
+        if (u->getDistance(eu) <= 8 * 32) return false;
+      }
+    }
+  }
 
   if (forceMove)
   {
-    if (u->getDistance(target) <= 3 * 32) return;
+    if (u->getDistance(target) <= 3 * 32) return false;
     const BWAPI::Position otp = u->getOrderTargetPosition();
-    if (ord == BWAPI::Orders::Move && otp.isValid() && otp.getDistance(target) <= 3 * 32) return;
-    u->move(target);
-    return;
+    if (ord == BWAPI::Orders::Move && otp.isValid() && otp.getDistance(target) <= 3 * 32) return false;
+    return true;
   }
 
   if (u->isAttacking() || ord == BWAPI::Orders::AttackUnit)
@@ -681,18 +819,309 @@ void issueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Position& t
     BWAPI::Unit ot = u->getOrderTarget();
     if (ot && ot->exists() && ot->getPlayer() != self &&
         (u->isInWeaponRange(ot) || u->getDistance(ot) <= 10 * 32))
-      return;
+      return false;
   }
 
   if (ord == BWAPI::Orders::AttackMove || ord == BWAPI::Orders::HealMove)
   {
     const BWAPI::Position otp = u->getOrderTargetPosition();
-    if (otp.isValid() && otp.getDistance(target) <= 5 * 32) return;
+    if (otp.isValid() && otp.getDistance(target) <= 5 * 32) return false;
   }
 
-  if (u->isIdle() && u->getDistance(target) <= 2 * 32) return;
+  if (u->isIdle() && u->getDistance(target) <= 2 * 32) return false;
 
-  u->attack(target);
+  return true;
+}
+
+// Issues combat orders in human-like 12-unit BWAPI::Unitset control groups so a 36-unit army
+// consumes 3 APM actions instead of 36.
+void issueBatchedCombatMove(Runtime& rt, const std::vector<BWAPI::Unit>& units, const BWAPI::Position& target, bool forceMove)
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self || !target.isValid() || units.empty()) return;
+
+  std::vector<BWAPI::Unit> ready;
+  ready.reserve(units.size());
+  for (size_t i = 0; i < units.size(); ++i)
+  {
+    if (shouldIssueCombatMove(self, units[i], target, forceMove))
+      ready.push_back(units[i]);
+  }
+  if (ready.empty()) return;
+
+  const size_t kGroupSize = 12;
+  for (size_t i = 0; i < ready.size(); i += kGroupSize)
+  {
+    if (!rt.allowAction(ApmPriority::Standard)) break;
+    BWAPI::Unitset batch;
+    const size_t end = std::min(ready.size(), i + kGroupSize);
+    for (size_t j = i; j < end; ++j) batch.insert(ready[j]);
+    if (batch.empty()) continue;
+    const bool ok = forceMove ? batch.move(target) : batch.attack(target);
+    if (ok) rt.commitAction();
+  }
+}
+
+BWAPI::Position centerOfUnits(const std::vector<BWAPI::Unit>& units)
+{
+  if (units.empty()) return BWAPI::Positions::None;
+  double sx = 0.0, sy = 0.0;
+  for (size_t i = 0; i < units.size(); ++i)
+  {
+    const BWAPI::Position p = units[i]->getPosition();
+    sx += static_cast<double>(p.x);
+    sy += static_cast<double>(p.y);
+  }
+  return BWAPI::Position(static_cast<int>(sx / static_cast<double>(units.size())),
+                         static_cast<int>(sy / static_cast<double>(units.size())));
+}
+
+double sumSupply(const std::vector<BWAPI::Unit>& units)
+{
+  double s = 0.0;
+  for (size_t i = 0; i < units.size(); ++i)
+    s += static_cast<double>(units[i]->getType().supplyRequired()) * 0.5;
+  return s;
+}
+
+bool tileHasBuilding(const BWAPI::TilePosition& tp)
+{
+  const BWAPI::Unitset us = BWAPI::Broodwar->getUnitsOnTile(tp);
+  for (auto& u : us)
+  {
+    if (u && u->exists() && u->getType().isBuilding()) return true;
+  }
+  return false;
+}
+
+// Picks the best reachable high-ground staging position near `center`, biased forward toward
+// `towards` with an optional perpendicular flank offset (`flankSign * flankTiles`).
+BWAPI::Position findBestHighGroundPos(const BWAPI::Position& center,
+                                      const BWAPI::Position& towards,
+                                      int minRadiusTiles,
+                                      int maxRadiusTiles,
+                                      int flankSign,
+                                      int flankTiles)
+{
+  if (!center.isValid()) return BWAPI::Positions::None;
+  const int mw = BWAPI::Broodwar->mapWidth();
+  const int mh = BWAPI::Broodwar->mapHeight();
+  const int cx = center.x / 32;
+  const int cy = center.y / 32;
+
+  BWAPI::Position desired = center;
+  if (towards.isValid())
+  {
+    const double vx = static_cast<double>(towards.x - center.x);
+    const double vy = static_cast<double>(towards.y - center.y);
+    const double vl = std::sqrt(vx * vx + vy * vy);
+    if (vl > 32.0)
+    {
+      const double ux = vx / vl;
+      const double uy = vy / vl;
+      const double px = -uy * static_cast<double>(flankSign * flankTiles * 32);
+      const double py = ux * static_cast<double>(flankSign * flankTiles * 32);
+      const double fwd = static_cast<double>(std::max(0, maxRadiusTiles / 2) * 32);
+      const int dx = std::max(64, std::min(mw * 32 - 64, center.x + static_cast<int>(ux * fwd + px)));
+      const int dy = std::max(64, std::min(mh * 32 - 64, center.y + static_cast<int>(uy * fwd + py)));
+      desired = BWAPI::Position(dx, dy);
+    }
+  }
+
+  BWAPI::Position bestPos = center;
+  double bestScore = -1e18;
+  const int minR2 = minRadiusTiles * minRadiusTiles;
+  const int maxR2 = maxRadiusTiles * maxRadiusTiles;
+
+  for (int oy = -maxRadiusTiles; oy <= maxRadiusTiles; oy += 2)
+  {
+    for (int ox = -maxRadiusTiles; ox <= maxRadiusTiles; ox += 2)
+    {
+      const int r2 = ox * ox + oy * oy;
+      if (r2 < minR2 || r2 > maxR2) continue;
+      const int tx = cx + ox;
+      const int ty = cy + oy;
+      if (tx < 2 || ty < 2 || tx >= mw - 2 || ty >= mh - 2) continue;
+      if (!isTileFullyWalkable(tx, ty, mw, mh)) continue;
+      const BWAPI::TilePosition tp(tx, ty);
+      if (tileHasBuilding(tp)) continue;
+      const BWAPI::Position pos(tx * 32 + 16, ty * 32 + 16);
+      if (!pos.isValid() || !BWAPI::Broodwar->hasPath(center, pos)) continue;
+
+      const int elev = BWAPI::Broodwar->getGroundHeight(tx, ty) / 2;
+      double score = static_cast<double>(elev) * 35.0;
+      score -= pos.getDistance(desired) * 0.12;
+      if (score > bestScore)
+      {
+        bestScore = score;
+        bestPos = pos;
+      }
+    }
+  }
+  return bestPos;
+}
+
+// Computes and caches the defensive guard anchor for idle / newly trained reserve units:
+//   - With 2+ bases: forward high-ground edge outside the farthest expansion (natural).
+//   - With 1 base: high-ground ramp/choke point 8..16 ground tiles from main toward enemy.
+BWAPI::Position computeHomeGuardPos(Runtime& rt)
+{
+  const PlayerState& b = rt.bb();
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  if (rt.homeGuardPos_.isValid() &&
+      rt.homeGuardDepotCount_ == b.ownDepotPos.size() &&
+      frame - rt.homeGuardCacheFrame_ < 240)
+  {
+    return rt.homeGuardPos_;
+  }
+
+  rt.homeGuardCacheFrame_ = frame;
+  rt.homeGuardDepotCount_ = b.ownDepotPos.size();
+  const BWAPI::Position mainPos = baseCenter(b.selfBase);
+  const BWAPI::Position enemyPos = baseCenter(b.enemyBase);
+  const int mw = BWAPI::Broodwar->mapWidth();
+  const int mh = BWAPI::Broodwar->mapHeight();
+
+  // Case A: Natural / expansion exists -> guard outside the natural expansion.
+  if (b.ownDepotPos.size() >= 2 && b.selfBase.isValid())
+  {
+    BWAPI::Position expPos = BWAPI::Positions::None;
+    double bestScore = -1e18;
+    for (size_t i = 0; i < b.ownDepotPos.size(); ++i)
+    {
+      const BWAPI::Position& dp = b.ownDepotPos[i];
+      const double dMain = dp.getDistance(mainPos);
+      if (dMain < 8.0 * 32.0) continue;
+      double score = dMain;
+      if (enemyPos.isValid()) score -= dp.getDistance(enemyPos) * 0.6;
+      if (score > bestScore)
+      {
+        bestScore = score;
+        expPos = dp;
+      }
+    }
+    if (expPos.isValid())
+    {
+      BWAPI::Position anchor = expPos;
+      if (enemyPos.isValid())
+      {
+        const double vx = static_cast<double>(enemyPos.x - expPos.x);
+        const double vy = static_cast<double>(enemyPos.y - expPos.y);
+        const double vl = std::sqrt(vx * vx + vy * vy);
+        if (vl > 32.0)
+        {
+          const int ax = std::max(64, std::min(mw * 32 - 64, expPos.x + static_cast<int>((vx / vl) * (6.0 * 32.0))));
+          const int ay = std::max(64, std::min(mh * 32 - 64, expPos.y + static_cast<int>((vy / vl) * (6.0 * 32.0))));
+          const BWAPI::Position cand(ax, ay);
+          if (cand.isValid()) anchor = cand;
+        }
+      }
+      const BWAPI::Position hg = findBestHighGroundPos(anchor, enemyPos, 0, 5, 0, 0);
+      if (hg.isValid())
+      {
+        rt.homeGuardPos_ = hg;
+        return rt.homeGuardPos_;
+      }
+    }
+  }
+
+  // Case B: Single base -> find high-ground choke top 8..16 ground tiles from main.
+  if (b.selfBase.isValid())
+  {
+    const BWAPI::Position biasPos = enemyPos.isValid()
+                                        ? enemyPos
+                                        : (!b.expansionSites.empty() ? b.expansionSites[0].pos : BWAPI::Positions::None);
+    double bestScore = -1e18;
+    BWAPI::Position bestPos = BWAPI::Positions::None;
+    const int bx = b.selfBase.x + 2;
+    const int by = b.selfBase.y + 1;
+    const int R = 18;
+    for (int oy = -R; oy <= R; oy += 2)
+    {
+      for (int ox = -R; ox <= R; ox += 2)
+      {
+        const int tx = bx + ox;
+        const int ty = by + oy;
+        if (tx < 2 || ty < 2 || tx >= mw - 2 || ty >= mh - 2) continue;
+        const BWAPI::TilePosition tp(tx, ty);
+        const int gd = rt.groundDistTiles(tp);
+        if (gd < 8 || gd > 16) continue;
+        if (!isTileFullyWalkable(tx, ty, mw, mh)) continue;
+        if (tileHasBuilding(tp)) continue;
+
+        bool nearMineral = false;
+        for (size_t i = 0; i < b.mineralSpots.size(); ++i)
+        {
+          if (tileDist(b.mineralSpots[i].tile, tp) <= 6.0) { nearMineral = true; break; }
+        }
+        if (nearMineral) continue;
+
+        const BWAPI::Position pos(tx * 32 + 16, ty * 32 + 16);
+        if (!pos.isValid() || !BWAPI::Broodwar->hasPath(mainPos, pos)) continue;
+
+        int blockedNeighbors = 0;
+        for (int ny = -3; ny <= 3; ++ny)
+        {
+          for (int nx = -3; nx <= 3; ++nx)
+          {
+            if (nx == 0 && ny == 0) continue;
+            const int kx = tx + nx;
+            const int ky = ty + ny;
+            if (kx < 0 || ky < 0 || kx >= mw || ky >= mh || !isTileFullyWalkable(kx, ky, mw, mh))
+              ++blockedNeighbors;
+          }
+        }
+        const int elev = BWAPI::Broodwar->getGroundHeight(tx, ty) / 2;
+        double score = static_cast<double>(elev) * 28.0 + static_cast<double>(blockedNeighbors) * 1.4;
+        if (biasPos.isValid()) score -= pos.getDistance(biasPos) * 0.04;
+        if (score > bestScore)
+        {
+          bestScore = score;
+          bestPos = pos;
+        }
+      }
+    }
+    if (bestPos.isValid())
+    {
+      rt.homeGuardPos_ = bestPos;
+      return rt.homeGuardPos_;
+    }
+
+    // Fallback: 7 tiles away from main mineral cluster.
+    double mx = 0.0, my = 0.0;
+    int mc = 0;
+    for (size_t i = 0; i < b.mineralSpots.size(); ++i)
+    {
+      if (tileDist(b.mineralSpots[i].tile, b.selfBase) <= 12.0)
+      {
+        mx += b.mineralSpots[i].pos.x;
+        my += b.mineralSpots[i].pos.y;
+        ++mc;
+      }
+    }
+    if (mc > 0)
+    {
+      mx /= mc;
+      my /= mc;
+      const double vx = mainPos.x - mx;
+      const double vy = mainPos.y - my;
+      const double vl = std::sqrt(vx * vx + vy * vy);
+      if (vl > 16.0)
+      {
+        const int sx = std::max(64, std::min(mw * 32 - 64, static_cast<int>(mainPos.x + (vx / vl) * (7.0 * 32.0))));
+        const int sy = std::max(64, std::min(mh * 32 - 64, static_cast<int>(mainPos.y + (vy / vl) * (7.0 * 32.0))));
+        const BWAPI::Position stage(sx, sy);
+        if (stage.isValid() && BWAPI::Broodwar->hasPath(mainPos, stage))
+        {
+          rt.homeGuardPos_ = stage;
+          return rt.homeGuardPos_;
+        }
+      }
+    }
+  }
+
+  rt.homeGuardPos_ = mainPos;
+  return rt.homeGuardPos_;
 }
 
 void issueArmyOrder(Runtime& rt, const Order& o)
@@ -703,6 +1132,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
   const std::string& kind = o.kind;
   if (kind.empty() || kind == "none") return;
 
+  const int frame = BWAPI::Broodwar->getFrameCount();
   const std::vector<BWAPI::Unit>& army = b.combatUnits;
 
   BWAPI::Position target = BWAPI::Positions::None;
@@ -726,95 +1156,326 @@ void issueArmyOrder(Runtime& rt, const Order& o)
       if (!u || !u->exists()) continue;
       if (u->getType().isWorker() && u->isCompleted() && !u->isConstructing() && u->isIdle())
       {
-        u->move(target);
+        if (!rt.allowAction(ApmPriority::Standard)) break;
+        if (u->move(target)) rt.commitAction();
         break;
       }
     }
     return;
   }
 
-  if (army.empty() || !b.armyCenterValid) return;
-  const BWAPI::Position armyCenter = b.armyCenter;
+  if (army.empty() || !b.armyCenterValid)
+  {
+    rt.strikeSquadIds_.clear();
+    rt.strikePhase_ = StrikePhase::Idle;
+    rt.lastStrikeSupply_ = 0.0;
+    rt.lastReserveSupply_ = 0.0;
+    return;
+  }
+
+  // Partition living completed combat units into forward strike squad vs home/expansion reserve.
+  std::set<int> aliveIds;
+  std::vector<BWAPI::Unit> strikeUnits;
+  std::vector<BWAPI::Unit> reserveUnits;
+  strikeUnits.reserve(army.size());
+  reserveUnits.reserve(army.size());
+  for (size_t i = 0; i < army.size(); ++i)
+  {
+    const int id = army[i]->getID();
+    aliveIds.insert(id);
+    if (rt.strikeSquadIds_.find(id) != rt.strikeSquadIds_.end())
+      strikeUnits.push_back(army[i]);
+    else
+      reserveUnits.push_back(army[i]);
+  }
+  for (std::set<int>::iterator it = rt.strikeSquadIds_.begin(); it != rt.strikeSquadIds_.end(); )
+  {
+    if (aliveIds.find(*it) == aliveIds.end()) it = rt.strikeSquadIds_.erase(it);
+    else ++it;
+  }
+
+  const BWAPI::Position guardPos = computeHomeGuardPos(rt);
 
   if (kind == "attack")
   {
-    const BWAPI::Position enemyPos = nearestVisibleEnemyPos(b, armyCenter);
-    if (enemyPos.isValid())
-    {
-      target = enemyPos;
-      rt.attackSweepValid_ = false;
-      rt.attackSearching_ = false;
-    }
-    else
-    {
-      const BWAPI::Position baseT = target;
-      if (!rt.attackSearching_ && armyCenter.getDistance(baseT) <= 8.0 * 32.0)
-        rt.attackSearching_ = true;
+    double strikeSupply = sumSupply(strikeUnits);
+    double reserveSupply = sumSupply(reserveUnits);
+    BWAPI::Position strikeCenter = centerOfUnits(strikeUnits);
 
-      if (rt.attackSearching_)
+    // 1) Initial wave launch once a cohesive force is ready.
+    const double launchThreshold = std::max(o.minArmySupply, 14.0);
+    if (strikeUnits.empty() && reserveSupply + 1e-6 >= launchThreshold)
+    {
+      for (size_t i = 0; i < reserveUnits.size(); ++i)
       {
-        if (rt.attackSweepValid_ && rt.attackSweep_.isValid() &&
-            armyCenter.getDistance(rt.attackSweep_) <= 4.0 * 32.0)
+        rt.strikeSquadIds_.insert(reserveUnits[i]->getID());
+        strikeUnits.push_back(reserveUnits[i]);
+      }
+      reserveUnits.clear();
+      strikeSupply = reserveSupply;
+      reserveSupply = 0.0;
+      strikeCenter = centerOfUnits(strikeUnits);
+      rt.strikeFlankSign_ = -rt.strikeFlankSign_;
+      rt.strikePhase_ = StrikePhase::Advance;
+      rt.strikeRegroupUntilFrame_ = 0;
+      rt.strikeNextRegroupFrame_ = frame + 120;
+      rt.recordEvent("squad: launch wave (" + std::to_string(static_cast<int>(strikeSupply + 0.5)) + " supply)");
+    }
+
+    // 2) Anti-trickle wave reinforcement: hold new units at natural/choke until a full wave forms
+    //    (unless the strike group is still right beside the guard point).
+    if (!strikeUnits.empty() && !reserveUnits.empty())
+    {
+      const double strikeDistFromGuard = strikeCenter.getDistance(guardPos);
+      const double waveThreshold = (b.supplyUsed >= 175.0) ? 8.0 : 12.0;
+      if (strikeDistFromGuard <= 16.0 * 32.0 || reserveSupply + 1e-6 >= waveThreshold)
+      {
+        const double added = reserveSupply;
+        for (size_t i = 0; i < reserveUnits.size(); ++i)
         {
-          rt.attackVisited_.push_back(rt.attackSweep_);
-          rt.attackSweepValid_ = false;
+          rt.strikeSquadIds_.insert(reserveUnits[i]->getID());
+          strikeUnits.push_back(reserveUnits[i]);
         }
-        if (!rt.attackSweepValid_ || !rt.attackSweep_.isValid())
+        reserveUnits.clear();
+        strikeSupply += added;
+        reserveSupply = 0.0;
+        strikeCenter = centerOfUnits(strikeUnits);
+        if (strikeDistFromGuard > 16.0 * 32.0)
         {
-          BWAPI::Position sweep = BWAPI::Positions::None;
-          double bestD = 1e18;
-          for (size_t i = 0; i < b.allStartLocations.size(); ++i)
-          {
-            const BWAPI::TilePosition& tp = b.allStartLocations[i];
-            if (!tp.isValid()) continue;
-            if (tileDist(tp, b.selfBase) < 12.0) continue;
-            if (b.allyExists && b.allyBase.isValid() && tileDist(tp, b.allyBase) < 12.0) continue;
-            const BWAPI::Position c = baseCenter(tp);
-            if (c.getDistance(baseT) < 10.0 * 32.0) continue;
-            if (isVisitedPos(rt, c)) continue;
-            const double d = armyCenter.getDistance(c);
-            if (d < bestD) { bestD = d; sweep = c; }
-          }
-          if (!sweep.isValid())
-          {
-            for (size_t i = 0; i < b.mineralSpots.size(); ++i)
-            {
-              const PlayerState::MineralSpot& ms = b.mineralSpots[i];
-              if (!ms.tile.isValid()) continue;
-              if (tileDist(ms.tile, b.selfBase) < 14.0) continue;
-              if (b.allyExists && b.allyBase.isValid() && tileDist(ms.tile, b.allyBase) < 14.0) continue;
-              const BWAPI::Position& mp = ms.pos;
-              if (mp.getDistance(baseT) < 12.0 * 32.0) continue;
-              if (isVisitedPos(rt, mp)) continue;
-              const double d = armyCenter.getDistance(mp);
-              if (d < bestD) { bestD = d; sweep = mp; }
-            }
-          }
-          if (sweep.isValid())
-          {
-            rt.attackSweep_ = sweep;
-            rt.attackSweepValid_ = true;
-            const std::string key = "attack:sweep:" + std::to_string(sweep.x) + "," + std::to_string(sweep.y);
-            rt.logOnce(key, "exec: nothing at attack target, sweeping to (" + std::to_string(sweep.x) + "," +
-                                std::to_string(sweep.y) + ")");
-          }
-          else
-          {
-            rt.attackVisited_.clear();
-          }
+          rt.recordEvent("squad: reinforce wave (+" + std::to_string(static_cast<int>(added + 0.5)) +
+                         " supply -> total " + std::to_string(static_cast<int>(strikeSupply + 0.5)) + ")");
         }
-        if (rt.attackSweepValid_ && rt.attackSweep_.isValid()) target = rt.attackSweep_;
       }
     }
+
+    // 3) Pull thinned-out strike survivors back to the guard point instead of feeding them piecemeal.
+    if (!strikeUnits.empty() && strikeSupply < 5.0 && strikeCenter.getDistance(guardPos) > 22.0 * 32.0)
+    {
+      rt.strikeSquadIds_.clear();
+      rt.strikePhase_ = StrikePhase::Idle;
+      for (size_t i = 0; i < strikeUnits.size(); ++i) reserveUnits.push_back(strikeUnits[i]);
+      strikeUnits.clear();
+      reserveSupply += strikeSupply;
+      strikeSupply = 0.0;
+      rt.recordEvent("squad: strike force depleted (<5 supply), regrouping at guard point");
+    }
+
+    // 4) Order reserveUnits to guard the expansion / choke point (or intercept nearby threats).
+    if (!reserveUnits.empty())
+    {
+      BWAPI::Position homeThreat = BWAPI::Positions::None;
+      double bestTd = 1e18;
+      for (size_t i = 0; i < b.visibleEnemyPos.size(); ++i)
+      {
+        const BWAPI::Position& ep = b.visibleEnemyPos[i];
+        bool nearHome = (ep.getDistance(guardPos) <= 22.0 * 32.0);
+        if (!nearHome)
+        {
+          for (size_t k = 0; k < b.ownDepotPos.size(); ++k)
+          {
+            if (ep.getDistance(b.ownDepotPos[k]) <= 22.0 * 32.0) { nearHome = true; break; }
+          }
+        }
+        if (!nearHome) continue;
+        const double d = ep.getDistance(guardPos);
+        if (d < bestTd) { bestTd = d; homeThreat = ep; }
+      }
+      if (homeThreat.isValid())
+      {
+        issueBatchedCombatMove(rt, reserveUnits, homeThreat, false);
+      }
+      else if (guardPos.isValid())
+      {
+        std::vector<BWAPI::Unit> staging;
+        staging.reserve(reserveUnits.size());
+        for (size_t i = 0; i < reserveUnits.size(); ++i)
+        {
+          if (reserveUnits[i]->getDistance(guardPos) > 5.0 * 32.0)
+            staging.push_back(reserveUnits[i]);
+        }
+        issueBatchedCombatMove(rt, staging, guardPos, false);
+      }
+    }
+
+    // 5) Order forward strikeUnits with high-ground cohesion staging & flank waypoints.
+    if (!strikeUnits.empty() && strikeCenter.isValid())
+    {
+      BWAPI::Position attackTarget = target;
+      const BWAPI::Position nearEnemy = nearestVisibleEnemyPos(b, strikeCenter);
+      if (nearEnemy.isValid() && nearEnemy.getDistance(strikeCenter) <= 18.0 * 32.0)
+      {
+        attackTarget = nearEnemy;
+        rt.attackSweepValid_ = false;
+        rt.attackSearching_ = false;
+      }
+      else
+      {
+        const BWAPI::Position baseT = target;
+        if (!rt.attackSearching_ && strikeCenter.getDistance(baseT) <= 8.0 * 32.0)
+          rt.attackSearching_ = true;
+
+        if (rt.attackSearching_)
+        {
+          if (rt.attackSweepValid_ && rt.attackSweep_.isValid() &&
+              strikeCenter.getDistance(rt.attackSweep_) <= 4.0 * 32.0)
+          {
+            rt.attackVisited_.push_back(rt.attackSweep_);
+            rt.attackSweepValid_ = false;
+          }
+          if (!rt.attackSweepValid_ || !rt.attackSweep_.isValid())
+          {
+            BWAPI::Position sweep = BWAPI::Positions::None;
+            double bestD = 1e18;
+            for (size_t i = 0; i < b.allStartLocations.size(); ++i)
+            {
+              const BWAPI::TilePosition& tp = b.allStartLocations[i];
+              if (!tp.isValid()) continue;
+              if (tileDist(tp, b.selfBase) < 12.0) continue;
+              if (b.allyExists && b.allyBase.isValid() && tileDist(tp, b.allyBase) < 12.0) continue;
+              const BWAPI::Position c = baseCenter(tp);
+              if (c.getDistance(baseT) < 10.0 * 32.0) continue;
+              if (isVisitedPos(rt, c)) continue;
+              const double d = strikeCenter.getDistance(c);
+              if (d < bestD) { bestD = d; sweep = c; }
+            }
+            if (!sweep.isValid())
+            {
+              for (size_t i = 0; i < b.mineralSpots.size(); ++i)
+              {
+                const PlayerState::MineralSpot& ms = b.mineralSpots[i];
+                if (!ms.tile.isValid()) continue;
+                if (tileDist(ms.tile, b.selfBase) < 14.0) continue;
+                if (b.allyExists && b.allyBase.isValid() && tileDist(ms.tile, b.allyBase) < 14.0) continue;
+                const BWAPI::Position& mp = ms.pos;
+                if (mp.getDistance(baseT) < 12.0 * 32.0) continue;
+                if (isVisitedPos(rt, mp)) continue;
+                const double d = strikeCenter.getDistance(mp);
+                if (d < bestD) { bestD = d; sweep = mp; }
+              }
+            }
+            if (sweep.isValid())
+            {
+              rt.attackSweep_ = sweep;
+              rt.attackSweepValid_ = true;
+              const std::string key = "attack:sweep:" + std::to_string(sweep.x) + "," + std::to_string(sweep.y);
+              rt.logOnce(key, "exec: nothing at attack target, sweeping to (" + std::to_string(sweep.x) + "," +
+                                  std::to_string(sweep.y) + ")");
+            }
+            else
+            {
+              rt.attackVisited_.clear();
+            }
+          }
+          if (rt.attackSweepValid_ && rt.attackSweep_.isValid()) attackTarget = rt.attackSweep_;
+        }
+      }
+
+      // Compute strike cohesion metrics.
+      int inCluster = 0;
+      double maxDist = 0.0;
+      for (size_t i = 0; i < strikeUnits.size(); ++i)
+      {
+        const double d = strikeUnits[i]->getDistance(strikeCenter);
+        if (d <= 10.0 * 32.0) ++inCluster;
+        if (d > maxDist) maxDist = d;
+      }
+      const double inClusterRatio = static_cast<double>(inCluster) / static_cast<double>(strikeUnits.size());
+      const double distToTarget = strikeCenter.getDistance(attackTarget);
+      const bool enemyClose = nearEnemy.isValid() && nearEnemy.getDistance(strikeCenter) <= 13.0 * 32.0;
+
+      if (enemyClose)
+      {
+        rt.strikePhase_ = StrikePhase::Assault;
+      }
+      else if (rt.strikePhase_ == StrikePhase::Rally)
+      {
+        if (inClusterRatio >= 0.75 || frame >= rt.strikeRegroupUntilFrame_)
+          rt.strikePhase_ = (distToTarget <= 22.0 * 32.0) ? StrikePhase::Assault : StrikePhase::Advance;
+      }
+      else if (rt.strikePhase_ == StrikePhase::Advance)
+      {
+        if (distToTarget <= 22.0 * 32.0 && distToTarget >= 12.0 * 32.0 &&
+            inClusterRatio < 0.78 && frame >= rt.strikeNextRegroupFrame_)
+        {
+          rt.strikeRallyPos_ = findBestHighGroundPos(strikeCenter, attackTarget, 0, 7, rt.strikeFlankSign_, 5);
+          rt.strikePhase_ = StrikePhase::Rally;
+          rt.strikeRegroupUntilFrame_ = frame + 120;
+          rt.strikeNextRegroupFrame_ = frame + 300;
+          rt.recordEvent("squad: staging on high ground before assault");
+        }
+        else if (distToTarget > 22.0 * 32.0 && inClusterRatio < 0.65 &&
+                 maxDist > 13.0 * 32.0 && frame >= rt.strikeNextRegroupFrame_)
+        {
+          rt.strikeRallyPos_ = findBestHighGroundPos(strikeCenter, attackTarget, 0, 6, rt.strikeFlankSign_, 4);
+          rt.strikePhase_ = StrikePhase::Rally;
+          rt.strikeRegroupUntilFrame_ = frame + 144;
+          rt.strikeNextRegroupFrame_ = frame + 360;
+          rt.recordEvent("squad: regrouping stretched army on high ground");
+        }
+        else if (distToTarget < 13.0 * 32.0)
+        {
+          rt.strikePhase_ = StrikePhase::Assault;
+        }
+      }
+      else if (rt.strikePhase_ == StrikePhase::Assault)
+      {
+        if (distToTarget > 26.0 * 32.0 && !enemyClose)
+          rt.strikePhase_ = StrikePhase::Advance;
+      }
+
+      if (rt.strikePhase_ == StrikePhase::Rally && rt.strikeRallyPos_.isValid())
+      {
+        std::vector<BWAPI::Unit> toRally;
+        toRally.reserve(strikeUnits.size());
+        for (size_t i = 0; i < strikeUnits.size(); ++i)
+        {
+          if (strikeUnits[i]->getDistance(rt.strikeRallyPos_) > 4.5 * 32.0)
+            toRally.push_back(strikeUnits[i]);
+        }
+        issueBatchedCombatMove(rt, toRally, rt.strikeRallyPos_, false);
+      }
+      else if (rt.strikePhase_ == StrikePhase::Advance && distToTarget > 20.0 * 32.0)
+      {
+        const double vx = static_cast<double>(attackTarget.x - strikeCenter.x);
+        const double vy = static_cast<double>(attackTarget.y - strikeCenter.y);
+        const double vl = std::sqrt(vx * vx + vy * vy);
+        BWAPI::Position waypoint = attackTarget;
+        if (vl > 32.0)
+        {
+          const int mw = BWAPI::Broodwar->mapWidth() * 32;
+          const int mh = BWAPI::Broodwar->mapHeight() * 32;
+          const int wx = std::max(64, std::min(mw - 64, strikeCenter.x + static_cast<int>((vx / vl) * (14.0 * 32.0))));
+          const int wy = std::max(64, std::min(mh - 64, strikeCenter.y + static_cast<int>((vy / vl) * (14.0 * 32.0))));
+          const BWAPI::Position stepCenter(wx, wy);
+          const BWAPI::Position hg = findBestHighGroundPos(stepCenter, attackTarget, 0, 5, rt.strikeFlankSign_, 4);
+          if (hg.isValid()) waypoint = hg;
+        }
+        issueBatchedCombatMove(rt, strikeUnits, waypoint, false);
+      }
+      else
+      {
+        issueBatchedCombatMove(rt, strikeUnits, attackTarget, false);
+      }
+    }
+
+    rt.lastStrikeSupply_ = strikeSupply;
+    rt.lastReserveSupply_ = reserveSupply;
+    return;
   }
-  else if (kind == "assist")
+
+  const BWAPI::Position armyCenter = b.armyCenter;
+  if (kind == "assist")
   {
     const BWAPI::Position enemyPos = nearestVisibleEnemyPos(b, target);
     if (enemyPos.isValid() && enemyPos.getDistance(target) <= 16.0 * 32.0) target = enemyPos;
+    rt.lastStrikeSupply_ = b.armySupply;
+    rt.lastReserveSupply_ = 0.0;
+    issueBatchedCombatMove(rt, army, target, false);
+    return;
   }
-  else if (kind == "defend")
+
+  if (kind == "defend")
   {
-    const int frame = BWAPI::Broodwar->getFrameCount();
     BWAPI::Position threatPos = BWAPI::Positions::None;
     int bestThreatDist = 0x7fffffff;
 
@@ -878,47 +1539,54 @@ void issueArmyOrder(Runtime& rt, const Order& o)
                                (rt.defendAnchor_.isValid() && frame < rt.defendAnchorUntilFrame_);
     if (!activeDefense && o.target == "selfBase" && b.selfBase.isValid())
     {
-      double mx = 0.0, my = 0.0;
-      int mc = 0;
-      for (size_t i = 0; i < b.mineralSpots.size(); ++i)
-      {
-        if (tileDist(b.mineralSpots[i].tile, b.selfBase) <= 12.0)
-        {
-          mx += b.mineralSpots[i].pos.x;
-          my += b.mineralSpots[i].pos.y;
-          ++mc;
-        }
-      }
-      if (mc > 0)
-      {
-        mx /= mc;
-        my /= mc;
-        const double vx = target.x - mx;
-        const double vy = target.y - my;
-        const double vl = std::sqrt(vx * vx + vy * vy);
-        if (vl > 16.0)
-        {
-          const int sx = std::max(64, std::min(BWAPI::Broodwar->mapWidth() * 32 - 64,
-                                               static_cast<int>(target.x + (vx / vl) * (7.0 * 32.0))));
-          const int sy = std::max(64, std::min(BWAPI::Broodwar->mapHeight() * 32 - 64,
-                                               static_cast<int>(target.y + (vy / vl) * (7.0 * 32.0))));
-          const BWAPI::Position stage(sx, sy);
-          if (stage.isValid() && BWAPI::Broodwar->hasPath(target, stage)) target = stage;
-        }
-      }
+      rt.strikeSquadIds_.clear();
+      rt.strikePhase_ = StrikePhase::Idle;
+      rt.lastStrikeSupply_ = 0.0;
+      rt.lastReserveSupply_ = b.armySupply;
+      const BWAPI::Position stagePos = guardPos.isValid() ? guardPos : target;
+      std::vector<BWAPI::Unit> staging;
+      staging.reserve(army.size());
       for (size_t i = 0; i < army.size(); ++i)
       {
-        if (army[i]->getDistance(target) > 5.0 * 32.0)
-          issueCombatMove(self, army[i], target, false);
+        if (army[i]->getDistance(stagePos) > 5.0 * 32.0)
+          staging.push_back(army[i]);
       }
+      issueBatchedCombatMove(rt, staging, stagePos, false);
       return;
     }
+
+    // If home/expansion is raided while a strong reserve force is already present, let reserve
+    // clear the raid locally instead of dragging a far-forward strike force all the way back.
+    if (activeDefense && o.target == "selfBase" && !strikeUnits.empty() && !reserveUnits.empty())
+    {
+      const double strikeSupply = sumSupply(strikeUnits);
+      const double reserveSupply = sumSupply(reserveUnits);
+      const BWAPI::Position strikeCenter = centerOfUnits(strikeUnits);
+      if (reserveSupply >= std::max(10.0, b.enemyArmySupplyVisible * 1.3) &&
+          strikeSupply >= 8.0 &&
+          strikeCenter.isValid() &&
+          strikeCenter.getDistance(baseCenter(b.selfBase)) > 26.0 * 32.0)
+      {
+        rt.lastStrikeSupply_ = strikeSupply;
+        rt.lastReserveSupply_ = reserveSupply;
+        issueBatchedCombatMove(rt, reserveUnits, target, false);
+        return;
+      }
+    }
+
+    rt.strikeSquadIds_.clear();
+    rt.strikePhase_ = StrikePhase::Idle;
+    rt.lastStrikeSupply_ = 0.0;
+    rt.lastReserveSupply_ = b.armySupply;
+    issueBatchedCombatMove(rt, army, target, false);
+    return;
   }
 
   if (!target.isValid()) return;
   const bool forceMove = (kind == "follow");
-  for (size_t i = 0; i < army.size(); ++i)
-    issueCombatMove(self, army[i], target, forceMove);
+  rt.lastStrikeSupply_ = b.armySupply;
+  rt.lastReserveSupply_ = 0.0;
+  issueBatchedCombatMove(rt, army, target, forceMove);
 }
 
 }  // namespace scai

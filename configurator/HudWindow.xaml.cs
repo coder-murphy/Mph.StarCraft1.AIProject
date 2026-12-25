@@ -45,6 +45,7 @@ public partial class HudWindow : Window
         ["Terran_Wraith"] = "隐飞",
         ["Terran_Dropship"] = "运输",
         ["Terran_Science_Vessel"] = "科学球",
+        ["Terran_Valkyrie"] = "女武神",
         ["Terran_Battlecruiser"] = "大舰",
         ["Terran_Command_Center"] = "基地",
         ["Terran_Comsat_Station"] = "雷达",
@@ -57,6 +58,8 @@ public partial class HudWindow : Window
         ["Terran_Machine_Shop"] = "车间",
         ["Terran_Armory"] = "军械库",
         ["Terran_Starport"] = "星港",
+        ["Terran_Control_Tower"] = "控制塔",
+        ["Terran_Science_Facility"] = "科设",
         ["Terran_Bunker"] = "地堡",
         ["Terran_Missile_Turret"] = "防空",
         ["Protoss_Probe"] = "探机",
@@ -291,6 +294,25 @@ public partial class HudWindow : Window
             ModeBadge.Background = new SolidColorBrush(mBg);
             ModeText.Foreground = new SolidColorBrush(mFg);
             OrderText.Text = $"指令: {GS("order")}";
+
+            string apmMode = GS("apmMode");
+            int apmCap = GI("apmCap");
+            int apmVal = GI("apm");
+            int bwApm = GI("bwapiApm");
+            int apmDropped = GI("apmDropped");
+            (string apmLabel, Color apmBg, Color apmFg) = apmMode switch
+            {
+                "normal" => ($"常规 {(apmCap > 0 ? apmCap : 300)}", Color.FromRgb(0x10, 0x31, 0x26), Color.FromRgb(0x6E, 0xE7, 0xB7)),
+                "berserk" => ("狂暴 ∞", Color.FromRgb(0x4C, 0x11, 0x1D), Color.FromRgb(0xFB, 0x71, 0x85)),
+                "custom" => ($"自定义 {apmCap}", Color.FromRgb(0x1E, 0x3A, 0x5F), Color.FromRgb(0x7D, 0xD3, 0xFC)),
+                _ => ($"职业 {(apmCap > 0 ? apmCap : 550)}", Color.FromRgb(0x42, 0x2E, 0x0B), Color.FromRgb(0xFC, 0xD3, 0x4D)),
+            };
+            ApmModeText.Text = apmLabel;
+            ApmModeBadge.Background = new SolidColorBrush(apmBg);
+            ApmModeText.Foreground = new SolidColorBrush(apmFg);
+            ApmStatsText.Text = apmCap > 0
+                ? $"APM {apmVal}/{apmCap} · BW {bwApm} · 限 {apmDropped}"
+                : $"APM {apmVal}/∞ · BW {bwApm}";
 
             // Channels
             if (r.TryGetProperty("channels", out var chObj) && chObj.ValueKind == JsonValueKind.Object)
