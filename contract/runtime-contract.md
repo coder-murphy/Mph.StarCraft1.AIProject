@@ -436,6 +436,18 @@ exec.tick():
   - **根本原因**：星际 1.16.1 / BWAPI 4.4.0 中，`Terran_SCV` 被下达建造指令后，其内部 `buildQueue`（由 `getTrainingQueue()` 暴露）会残留建筑类型，即便建造失败/取消也不清零。`sample()` 此前无条件遍历所有己方单位的 `getTrainingQueue()` 并计入 `allCount`，导致一次建造取消后 `Supply_Depot` / `Refinery` / `Command_Center` 被永久多计为 `allCount > doneCount`，进而永久锁死 `ensureSupply` / `ensureGas`（同时也解释了上一局 `Refinery=2` 却 `gas=0`、`gasWorkers=0` 以及本局 `diag: ensureGas sees total=2 done=0`）。
   - **修复**：`sample()` 仅在 `t.isBuilding() && u->isCompleted() && u->isTraining()` 时统计 `getTrainingQueue()` 且过滤掉 `!it->isBuilding()`。
   - **受益单位校验修正**：`Terran_Infantry_Armor` 等攻防升级的 `whatUses()` 包含农民（`Terran_SCV`），导致 0 兵力时即抢跑升级；`evalLeaf(research)` 在 `whatUses()` 存在非农民单位时自动忽略农民。
+- 进攻防抖、受袭果断防守、1BB后开气与2BB速双科技（2026-12-25 第二十一轮）：
+  - **进攻防抖（`issueCombatMove`）**：不再每 12 帧对全部单位无条件重发 `attack()`；跳过正在开火（`isAttackFrame`/`isStartingAttack`）、正在交战且目标仍在附近（`isAttacking`/`AttackUnit`）、正在治疗（`MedicHeal`）以及已在向同区域 `AttackMove`/`HealMove`（误差 ≤ 5 格）的单位，消除开火抖动与医疗兵打断。
+  - **主矿受袭果断出兵与防拉扯**：
+    - `defend` 模式下切换通道顺序为 `ChWorker → ChTrain → ChBuild → ChResearch`（仅保留补人口锁），暂缓 `ChExpand` 并清空非补人口的建筑/研究资源预留，保证家里挨打时所有矿立刻爆兵（方案 `defend` 分支同步加入坦克生产）。
+    - `sample()` 记录 `lastDamagedSelfPos` 与所有己方基地 `ownDepotPos`，将盟友受袭与己方受袭分离（`threatLevel=3` 仅限己方主/分矿遇险）；`defend` 引入 5 秒（120 帧）接敌锚点滞回 `defendAnchor_`，敌军短暂进迷雾或越界时不再立刻拉回集结点。
+  - **1BB 后开气 + 2BB 稳经济后学院/重工并行**：`plans/coop_terran.json` 调整 `ensureGas` 条件为 `ownCountAtLeast(Terran_Barracks, 1, includePending=true)`；`workers >= 11` 且 2BB 落地后将 `Academy` 与 `Factory`（+ `Machine_Shop`）紧邻排在 `Engineering_Bay` 之前；非 `defend` 且 `workers >= 10` 时，`Executor::tick` 为当前就绪的 `ChBuild` 建筑精准预留矿/气并优先于 `ChResearch`，避免枪兵/医疗兵/科技抢走重工 200 矿 100 气。
+- 建筑自动维修、陆地步行+安全位选矿、动态饱和农民数与开局4矿分流（2026-12-25 第二十二轮）：
+  - **人族建筑自动维修（`repairDamagedBuildings`）**：每 12 帧扫描己方受损已完成建筑，优先维修地堡/基地/防空或血量 < 50% 建筑（派 2 SCV，轻伤派 1 SCV），总维修农民上限 `min(4, max(1, workers/3))`，不抢建造或采气农民。
+  - **陆地真实步行距离 + 安全位分矿选址**：开局一次性以 4 邻接共享微格边可通行性 BFS 计算主基地到全图的真实陆地步行距离 `groundDistFromMain_`（严格跨不过河流/悬崖，兼容窄坡与桥梁）；`refreshExpansionSites` 收集全部可达起始点与矿群（至少 4 粒矿），过滤不可达点并按 `陆地距离 + 敌侧安全惩罚 + 敌军占点惩罚 - 气矿加分` 综合排序取前 4。
+  - **动态基地饱和农民数**：`sample()` 实时统计己方已完成基地周边有效水晶数（`localMineralPatches`）与气矿数（`localGeysers`），计算 `optimalWorkers = min(66, 2*水晶 + 3*气矿)` 并写入 `state.json`；`trainWorker.target <= 0` 时自动采用 `optimalWorkers`（正数目标也会以此为上限防过饱和），`plans/coop_terran.json` 已切换为 `target: 0`。
+  - **开局 4 农民散开采矿与均衡分流**：`manageWorkers()` 统计每粒水晶已分配农民数并按「低负载优先、再按距离」分配且循环内立即递增计数，开局第 0 帧 4 个农民立即分散至 4 粒不同水晶，后续补农民平滑填满至每矿 2 农。
+  - **雷达站（Comsat）与自动撒雷达（`Scanner_Sweep`）**：`plans/coop_terran.json` 在学院完工后补第 1 座 `Terran_Comsat_Station`，二矿完工后补第 2 座；附属建筑因母建筑忙于训兵时缩短重试间隔至 6 帧（避开被 12 帧训农民抢占），遇 `Unbuildable_Location` 走冷却防止堵通道；`manageSpecialUnits` 发现部队 14 格或基地 16 格内存在未显形隐身/潜地单位且雷达能量 ≥ 50 时自动施放 `Scanner_Sweep`（4 秒全局节流）。
 - 聊天：`onSendText` 里 `reload`、`plan <name>` 为命令；其余文本与 `onReceiveText`（来自自己或盟友）解析为 `playerOrder`（60 秒过期）——ASCII 关键词 `attack/go`、`defend/come back`、`follow`、`hold/stop`、`assist/help`，以及 GBK 编码的中文关键词（进攻/回来/防守/跟我/停/协防）。
 - 日志：`bwapi-data/write/murphy.log`（plan loaded、mode/order 变更、playerOrder、game end、player left）；`bwapi-data/write/plan-errors.log`（缺失/解析失败/未知积木，按 key 去重）。
 - 部署：`bwapi-data/AI/Mph.StarCraft1.AIProject.dll`；方案 `bwapi-data/AI/plans/coop_terran.json`（来自 `plans/coop_terran.json`）；`bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/Mph.StarCraft1.AIProject.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。

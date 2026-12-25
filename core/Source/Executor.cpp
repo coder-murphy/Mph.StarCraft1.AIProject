@@ -13,6 +13,7 @@ bool tryBuildStructure(Runtime& rt, const Demand& d);
 bool tryTrain(Runtime& rt, const Demand& d, int reserveM, int reserveG);
 bool tryAssignGas(Runtime& rt, const Demand& d);
 bool tryResearch(Runtime& rt, const Demand& d);
+void issueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Position& target, bool forceMove);
 void issueArmyOrder(Runtime& rt, const Order& o);
 void manageWorkers(Runtime& rt);
 void manageSpecialUnits(Runtime& rt);
@@ -588,6 +589,98 @@ void resumeAbandonedBuildings(Runtime& rt, std::map<int, int>& tried)
   }
 }
 
+// Automatically sends Terran SCVs to repair damaged completed buildings (prioritizing Command
+// Centers, Bunkers, Missile Turrets, and heavily damaged structures). Caps total simultaneous
+// repairers so mining never collapses.
+void repairDamagedBuildings(Runtime& rt, std::map<int, int>& tried)
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self || !(self->getRace() == BWAPI::Races::Terran)) return;
+  if (self->minerals() < 5) return;
+
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  int totalWorkers = 0;
+  int activeRepairers = 0;
+  std::map<int, int> repairersOn;
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists() || !u->getType().isWorker() || !u->isCompleted()) continue;
+    ++totalWorkers;
+    if (u->isRepairing() || u->getOrder() == BWAPI::Orders::Repair)
+    {
+      ++activeRepairers;
+      BWAPI::Unit tgt = u->getOrderTarget();
+      if (tgt && tgt->exists()) repairersOn[tgt->getID()] += 1;
+    }
+  }
+  const int maxTotalRepairers = std::min(4, std::max(1, totalWorkers / 3));
+  if (activeRepairers >= maxTotalRepairers) return;
+
+  struct DamagedBldg { BWAPI::Unit u; int prio; };
+  std::vector<DamagedBldg> damaged;
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists() || !u->isCompleted()) continue;
+    const BWAPI::UnitType t = u->getType();
+    if (!t.isBuilding()) continue;
+    const int maxHp = t.maxHitPoints();
+    if (maxHp <= 0 || u->getHitPoints() >= maxHp) continue;
+    const int hpPct = u->getHitPoints() * 100 / maxHp;
+    int prio = hpPct;
+    if (t == BWAPI::UnitTypes::Terran_Bunker || t == BWAPI::UnitTypes::Terran_Command_Center ||
+        t == BWAPI::UnitTypes::Terran_Missile_Turret)
+      prio -= 50;
+    damaged.push_back(DamagedBldg{ u, prio });
+  }
+  if (damaged.empty()) return;
+  std::sort(damaged.begin(), damaged.end(),
+            [](const DamagedBldg& a, const DamagedBldg& b) { return a.prio < b.prio; });
+
+  for (size_t i = 0; i < damaged.size() && activeRepairers < maxTotalRepairers; ++i)
+  {
+    BWAPI::Unit b = damaged[i].u;
+    const BWAPI::UnitType t = b->getType();
+    const int maxHp = t.maxHitPoints();
+    const bool critical = (t == BWAPI::UnitTypes::Terran_Bunker ||
+                           t == BWAPI::UnitTypes::Terran_Command_Center ||
+                           t == BWAPI::UnitTypes::Terran_Missile_Turret ||
+                           b->getHitPoints() * 100 < maxHp * 50);
+    const int desired = critical ? 2 : 1;
+    const int cur = repairersOn[b->getID()];
+    if (cur >= desired) continue;
+
+    const int id = b->getID();
+    const std::map<int, int>::iterator it = tried.find(id);
+    if (it != tried.end() && frame - it->second < 48) continue;  // retry at most every 2s
+
+    BWAPI::Unit worker = nullptr;
+    int best = 0x7fffffff;
+    for (auto& u : self->getUnits())
+    {
+      if (!u || !u->exists()) continue;
+      if (!u->getType().isWorker() || !u->isCompleted()) continue;
+      if (u->isConstructing() || u->isRepairing() || u->getOrder() == BWAPI::Orders::Repair) continue;
+      if (isWorkerReserved(rt, u->getID())) continue;
+      if (u->isGatheringGas() || u->isCarryingGas()) continue;
+      const bool avail = u->isIdle() || u->isGatheringMinerals() || u->isCarryingMinerals();
+      if (!avail) continue;
+      if (!u->hasPath(b)) continue;
+      int d = u->getDistance(b);
+      if (u->isIdle()) d -= 100000;
+      if (d < best) { best = d; worker = u; }
+    }
+    if (!worker) break;
+    tried[id] = frame;
+    if (worker->repair(b))
+    {
+      ++activeRepairers;
+      repairersOn[id] += 1;
+      rt.recordEvent("cmd: worker#" + std::to_string(worker->getID()) + " repair " + t.getName() +
+                     " (" + std::to_string(b->getHitPoints()) + "/" + std::to_string(maxHp) + ")");
+    }
+  }
+}
+
 }  // namespace
 
 Executor::Executor()
@@ -611,6 +704,7 @@ void Executor::reset()
   nextOrderFrame_ = 0;
   lastOrderKey_.clear();
   resumeTriedFrame_.clear();
+  repairTriedFrame_.clear();
 }
 
 void Executor::setDemands(const DemandSet& ds)
@@ -645,12 +739,44 @@ void Executor::tick(Runtime& rt)
   const bool needUrgentSupply = (b.supplyTotal < 200.0 && b.supplyLeft <= 2.0 &&
                                  supplyProvider.isValid() &&
                                  rt.countOwn(supplyProvider, true) <= rt.countOwn(supplyProvider, false));
+  const bool defending = (b.mode == "defend");
 
-  // Compute targeted mineral/gas reservations for pending supply and ready-to-start research
-  // (no generic 100-mineral buffer so early economy & production grow freely).
+  // Compute targeted mineral/gas reservations:
+  //   - In defend mode: zero non-supply reservations so all resources immediately produce troops.
+  //   - Outside defend mode: reserve for ensureSupply, ready-to-start research, and (once
+  //     economy reaches 10+ workers) the active ChBuild structure (e.g. 2BB / Academy / Factory)
+  //     when its gas requirement is within 30 of ready so Marines/Medics/Research do not starve
+  //     tech buildings like parallel Academy + Factory.
   int trainReserveM = 0;
   int trainReserveG = 0;
-  if (hasDemand_[ChResearch] && !needUrgentSupply)
+  int buildReserveM = 0;
+  int buildReserveG = 0;
+
+  if (hasDemand_[ChBuild] && demand_[ChBuild].label == "ensureSupply")
+  {
+    trainReserveM += demand_[ChBuild].unit.mineralPrice();
+  }
+  else if (!defending && !needUrgentSupply && b.workers >= 10 && hasDemand_[ChBuild])
+  {
+    const Demand& bd = demand_[ChBuild];
+    if (bd.kind == DemandKind::BuildStructure && bd.unit.isValid() && rt.prereqsMet(bd.unit))
+    {
+      const int bm = bd.unit.mineralPrice();
+      const int bg = bd.unit.gasPrice();
+      const bool gasReadySoon = (bg == 0 || self->gas() + 30 >= bg);
+      const bool alreadyCanAfford = (self->minerals() >= bm && self->gas() >= bg);
+      // Do not lock training if this build already had enough resources and is only in retry backoff.
+      if (gasReadySoon && !(alreadyCanAfford && frame < nextActionFrame_[ChBuild]))
+      {
+        buildReserveM = bm;
+        buildReserveG = bg;
+        trainReserveM += bm;
+        trainReserveG += bg;
+      }
+    }
+  }
+
+  if (!defending && !needUrgentSupply && hasDemand_[ChResearch])
   {
     const Demand& rd = demand_[ChResearch];
     if (rd.tech != BWAPI::TechTypes::None && rd.tech != BWAPI::TechTypes::Unknown)
@@ -671,22 +797,42 @@ void Executor::tick(Runtime& rt)
       }
     }
   }
-  if (hasDemand_[ChBuild] && demand_[ChBuild].label == "ensureSupply")
-  {
-    trainReserveM += demand_[ChBuild].unit.mineralPrice();
-  }
 
-  // Run channels in priority order so worker/build/research get first dibs before training.
-  static const int kChannelOrder[ChCount] = { ChWorker, ChBuild, ChResearch, ChExpand, ChTrain };
+  // Channel execution order:
+  //   - Normal: worker -> build -> research -> expand -> train (buildings/tech get first dibs).
+  //   - Defend: worker -> train -> build -> research (troops come out immediately; hold expand).
+  static const int kNormalOrder[ChCount] = { ChWorker, ChBuild, ChResearch, ChExpand, ChTrain };
+  static const int kDefendOrder[ChCount] = { ChWorker, ChTrain, ChBuild, ChResearch, ChExpand };
+  const int* order = defending ? kDefendOrder : kNormalOrder;
   for (int ci = 0; ci < ChCount; ++ci)
   {
-    const int ch = kChannelOrder[ci];
+    const int ch = order[ci];
     if (!hasDemand_[ch] || frame < nextActionFrame_[ch]) continue;
     // Urgent supply lock: hold every other mineral-spending channel until supply starts building.
     if (needUrgentSupply && ch != ChWorker)
     {
       const bool isSupplyAction = (demand_[ch].label == "ensureSupply") || (demand_[ch].unit == supplyProvider);
       if (!isSupplyAction) continue;
+    }
+    // Under base attack: never spend 400 minerals expanding while defending home.
+    if (defending && ch == ChExpand) continue;
+    // Do not let research spend minerals/gas currently saved for a tech building (e.g. Factory).
+    if (!defending && ch == ChResearch && (buildReserveM > 0 || buildReserveG > 0))
+    {
+      int reqM = 0, reqG = 0;
+      const Demand& rd = demand_[ChResearch];
+      if (rd.tech != BWAPI::TechTypes::None && rd.tech != BWAPI::TechTypes::Unknown)
+      {
+        reqM = rd.tech.mineralPrice();
+        reqG = rd.tech.gasPrice();
+      }
+      else if (rd.upgrade != BWAPI::UpgradeTypes::None && rd.upgrade != BWAPI::UpgradeTypes::Unknown)
+      {
+        const int lvl = self->getUpgradeLevel(rd.upgrade) + 1;
+        reqM = rd.upgrade.mineralPrice(lvl);
+        reqG = rd.upgrade.gasPrice(lvl);
+      }
+      if (self->minerals() - buildReserveM < reqM || self->gas() - buildReserveG < reqG) continue;
     }
     const int resM = (ch == ChTrain) ? trainReserveM : 0;
     const int resG = (ch == ChTrain) ? trainReserveG : 0;
@@ -700,7 +846,12 @@ void Executor::tick(Runtime& rt)
     {
       // Failed attempt: back off instead of hammering the game every 2 frames
       // (expensive operations like expansion site search would otherwise stutter).
-      nextActionFrame_[ch] = frame + kFailGap;
+      // Addons whose parent is just busy training retry faster (6f) so they catch the
+      // 12-frame worker-train gap cleanly instead of getting starved by continuous SCVs.
+      const bool fastAddonRetry = (ch == ChBuild && demand_[ch].unit.isValid() &&
+                                   demand_[ch].unit.isAddon() &&
+                                   !rt.isBuildLabelCoolingDown(demand_[ch].label));
+      nextActionFrame_[ch] = frame + (fastAddonRetry ? 6 : kFailGap);
     }
   }
 
@@ -730,8 +881,12 @@ void Executor::tick(Runtime& rt)
 
   // Resume own half-built structures that lost their builder (e.g. canceled SCV order), so they
   // complete instead of permanently inflating countOwn(type, includePending=true) and stalling
-  // supply / tech demands.
-  if (frame % 12 == 0) resumeAbandonedBuildings(rt, resumeTriedFrame_);
+  // supply / tech demands; also send SCVs to repair damaged Terran buildings promptly.
+  if (frame % 12 == 0)
+  {
+    resumeAbandonedBuildings(rt, resumeTriedFrame_);
+    repairDamagedBuildings(rt, repairTriedFrame_);
+  }
 
   // Keep idle workers mining (every 6 frames).
   if (frame % 6 == 0) manageWorkers(rt);
@@ -752,6 +907,57 @@ void manageSpecialUnits(Runtime& rt)
   const int maxInterceptors = self->getUpgradeLevel(BWAPI::UpgradeTypes::Carrier_Capacity) > 0 ? 8 : 4;
   const int maxScarabs = self->getUpgradeLevel(BWAPI::UpgradeTypes::Reaver_Capacity) > 0 ? 10 : 5;
   const bool armyMovingOrder = (b.order.kind == "attack" || b.order.kind == "assist" || b.order.kind == "follow");
+
+  // ---- Terran Comsat Station auto Scanner Sweep against undetected cloaked / burrowed threats ----
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  if (frame - rt.lastScanFrame_ >= 96)
+  {
+    BWAPI::Unit readyComsat = nullptr;
+    for (auto& u : self->getUnits())
+    {
+      if (u && u->exists() && u->isCompleted() &&
+          u->getType() == BWAPI::UnitTypes::Terran_Comsat_Station && u->getEnergy() >= 50)
+      {
+        readyComsat = u;
+        break;
+      }
+    }
+    if (readyComsat)
+    {
+      BWAPI::Position scanPos = BWAPI::Positions::None;
+      for (BWAPI::Player e : BWAPI::Broodwar->enemies())
+      {
+        if (!e || e->isDefeated()) continue;
+        for (auto& eu : e->getUnits())
+        {
+          if (!eu || !eu->exists()) continue;
+          if (!(eu->isCloaked() || eu->isBurrowed()) || eu->isDetected()) continue;
+          const BWAPI::Position ep = eu->getPosition();
+          if (!ep.isValid()) continue;
+          bool nearFriendly = false;
+          for (size_t i = 0; i < b.combatUnits.size(); ++i)
+          {
+            if (b.combatUnits[i]->getPosition().getDistance(ep) <= 14.0 * 32.0) { nearFriendly = true; break; }
+          }
+          if (!nearFriendly)
+          {
+            for (size_t i = 0; i < b.ownDepotPos.size(); ++i)
+            {
+              if (b.ownDepotPos[i].getDistance(ep) <= 16.0 * 32.0) { nearFriendly = true; break; }
+            }
+          }
+          if (nearFriendly) { scanPos = ep; break; }
+        }
+        if (scanPos.isValid()) break;
+      }
+      if (scanPos.isValid() && readyComsat->useTech(BWAPI::TechTypes::Scanner_Sweep, scanPos))
+      {
+        rt.lastScanFrame_ = frame;
+        rt.recordEvent("cmd: Scanner_Sweep at (" + std::to_string(scanPos.x / 32) + "," +
+                       std::to_string(scanPos.y / 32) + ")");
+      }
+    }
+  }
 
   for (auto& u : self->getUnits())
   {
@@ -809,9 +1015,9 @@ void manageSpecialUnits(Runtime& rt)
   }
 }
 
-// Assigns every idle worker to mine (or return cargo first).
-// Works at any distance from the mineral line (no 384px cutoff, so workers that finish
-// buildings on the open side of the base always return to work immediately).
+// Assigns every idle worker to mine (or return cargo first), balancing workers across mineral
+// patches (least-occupied crystal first, updated in-loop so opening 4 workers split cleanly to
+// 4 different crystals on frame 0 and later workers saturate evenly at 2 per patch).
 void manageWorkers(Runtime& rt)
 {
   BWAPI::Player self = BWAPI::Broodwar->self();
@@ -824,13 +1030,30 @@ void manageWorkers(Runtime& rt)
       depots.push_back(u);
   }
 
+  // Count how many workers are currently assigned to each mineral patch.
+  std::map<int, int> assignedCount;
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists() || !u->getType().isWorker() || !u->isCompleted()) continue;
+    if (u->isIdle() || u->isConstructing() || u->isRepairing()) continue;
+    const BWAPI::Order ord = u->getOrder();
+    if (u->isGatheringMinerals() || ord == BWAPI::Orders::MoveToMinerals ||
+        ord == BWAPI::Orders::WaitForMinerals || ord == BWAPI::Orders::MiningMinerals)
+    {
+      BWAPI::Unit tgt = u->getOrderTarget();
+      if (!tgt || !tgt->exists()) tgt = u->getTarget();
+      if (tgt && tgt->exists() && tgt->getType().isMineralField())
+        assignedCount[tgt->getID()] += 1;
+    }
+  }
+
   const BWAPI::Unitset& minerals = BWAPI::Broodwar->getMinerals();
 
   for (auto& u : self->getUnits())
   {
     if (!u || !u->exists()) continue;
     if (!u->getType().isWorker()) continue;
-    if (!u->isCompleted() || u->isConstructing()) continue;
+    if (!u->isCompleted() || u->isConstructing() || u->isRepairing()) continue;
     if (isWorkerReserved(rt, u->getID())) continue;  // heading to a construction site
     if (!u->isIdle()) continue;                      // actively mining, gas-gathering, moving, etc.
 
@@ -840,21 +1063,23 @@ void manageWorkers(Runtime& rt)
       continue;
     }
 
-    // Prefer a reachable mineral field near our closest completed base; fall back to any
-    // reachable visible mineral field anywhere on the map.
+    // Prefer the least-saturated reachable mineral field near our closest completed base;
+    // fall back to any reachable visible mineral field anywhere on the map.
     BWAPI::Unit bestNearDepot = nullptr;
     int bestNearScore = 0x7fffffff;
     BWAPI::Unit bestAny = nullptr;
-    int bestAnyDist = 0x7fffffff;
+    int bestAnyScore = 0x7fffffff;
 
     for (auto& m : minerals)
     {
       if (!m || !m->exists() || m->getResources() <= 0) continue;
       if (!u->hasPath(m)) continue;
+      const int cnt = assignedCount[m->getID()];
       const int dw = u->getDistance(m);
-      if (dw < bestAnyDist)
+      const int anyScore = cnt * 2000 + dw;
+      if (anyScore < bestAnyScore)
       {
-        bestAnyDist = dw;
+        bestAnyScore = anyScore;
         bestAny = m;
       }
       for (size_t i = 0; i < depots.size(); ++i)
@@ -862,8 +1087,8 @@ void manageWorkers(Runtime& rt)
         const int dd = depots[i]->getDistance(m);
         if (dd <= 384)
         {
-          // Prefer the depot closest to this worker, then closest mineral at that depot.
-          const int score = u->getDistance(depots[i]) * 2 + dw;
+          // Saturation tier (0 -> 1 -> 2 workers/patch) dominates, then proximity.
+          const int score = cnt * 2000 + u->getDistance(depots[i]) + dw;
           if (score < bestNearScore)
           {
             bestNearScore = score;
@@ -877,6 +1102,7 @@ void manageWorkers(Runtime& rt)
     if (pick)
     {
       u->gather(pick);
+      assignedCount[pick->getID()] += 1;
     }
     else if (rt.bb().selfBase.isValid())
     {
@@ -1004,11 +1230,13 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
   {
     const BWAPI::UnitType parent = type.whatBuilds().first;
     if (!parent.isValid()) return false;
+    bool attempted = false;
     for (auto& u : self->getUnits())
     {
       if (!u || !u->exists()) continue;
       if (u->getType() != parent || !u->isCompleted()) continue;
       if (u->getAddon() != nullptr || !u->isIdle()) continue;
+      attempted = true;
       if (u->buildAddon(type))
       {
         rt.recordEvent("cmd: buildAddon " + tname + " on " + parent.getName() + "#" + std::to_string(u->getID()));
@@ -1016,6 +1244,7 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
       }
       rt.recordEvent("fail: buildAddon " + tname + " err=" + BWAPI::Broodwar->getLastError().c_str());
     }
+    if (attempted) rt.blockBuildAttempt(d.label, BWAPI::TilePositions::None, BWAPI::Broodwar->getFrameCount());
     return false;
   }
 
@@ -1303,6 +1532,50 @@ bool isWorkerReserved(const Runtime& rt, int workerId)
   return false;
 }
 
+// Issues a decisive, non-jittery move or attack-move to a single combat unit.
+// Never cancels an active attack frame, interrupts a unit already engaging an enemy in range,
+// interrupts a Medic actively healing, or re-spams AttackMove toward the same target area.
+void issueCombatMove(BWAPI::Player self, BWAPI::Unit u, const BWAPI::Position& target, bool forceMove)
+{
+  if (!u || !u->exists() || !target.isValid()) return;
+  if (u->isSieged()) return;
+  if (u->isAttackFrame() || u->isStartingAttack()) return;
+
+  const BWAPI::Order ord = u->getOrder();
+  if (ord == BWAPI::Orders::MedicHeal) return;
+
+  if (forceMove)
+  {
+    if (u->getDistance(target) <= 3 * 32) return;
+    const BWAPI::Position otp = u->getOrderTargetPosition();
+    if (ord == BWAPI::Orders::Move && otp.isValid() && otp.getDistance(target) <= 3 * 32) return;
+    u->move(target);
+    return;
+  }
+
+  // If the unit is already actively attacking a living enemy unit/building nearby, let it
+  // finish shooting instead of resetting its attack cooldown / target acquisition.
+  if (u->isAttacking() || ord == BWAPI::Orders::AttackUnit)
+  {
+    BWAPI::Unit ot = u->getOrderTarget();
+    if (ot && ot->exists() && ot->getPlayer() != self &&
+        (u->isInWeaponRange(ot) || u->getDistance(ot) <= 10 * 32))
+      return;
+  }
+
+  // Already decisively attack-moving / heal-moving toward the same region: do not re-issue.
+  if (ord == BWAPI::Orders::AttackMove || ord == BWAPI::Orders::HealMove)
+  {
+    const BWAPI::Position otp = u->getOrderTargetPosition();
+    if (otp.isValid() && otp.getDistance(target) <= 5 * 32) return;
+  }
+
+  // Already standing right at the destination: avoid dancing in place on empty ground.
+  if (u->isIdle() && u->getDistance(target) <= 2 * 32) return;
+
+  u->attack(target);
+}
+
 void issueArmyOrder(Runtime& rt, const Order& o)
 {
   BWAPI::Player self = BWAPI::Broodwar->self();
@@ -1430,12 +1703,79 @@ void issueArmyOrder(Runtime& rt, const Order& o)
   }
   else if (kind == "defend")
   {
-    const BWAPI::Position enemyPos = nearestVisibleEnemyPos(b, target);
-    if (enemyPos.isValid() && enemyPos.getDistance(target) <= 28.0 * 32.0)
+    const int frame = BWAPI::Broodwar->getFrameCount();
+    BWAPI::Position threatPos = BWAPI::Positions::None;
+    int bestThreatDist = 0x7fffffff;
+
+    // 1) Look for any visible enemy threatening our bases (main + expansions) or the defended
+    //    target (e.g. allyBase), picking the closest threat to our defending army.
+    for (size_t i = 0; i < b.visibleEnemyPos.size(); ++i)
     {
-      target = enemyPos;
+      const BWAPI::Position& ep = b.visibleEnemyPos[i];
+      bool nearProtected = false;
+      if (o.target == "selfBase")
+      {
+        if (!b.ownDepotPos.empty())
+        {
+          for (size_t k = 0; k < b.ownDepotPos.size(); ++k)
+          {
+            if (ep.getDistance(b.ownDepotPos[k]) <= 32.0 * 32.0) { nearProtected = true; break; }
+          }
+        }
+        else if (ep.getDistance(target) <= 32.0 * 32.0)
+        {
+          nearProtected = true;
+        }
+        if (!nearProtected && b.lastDamagedSelfPosValid && (b.seconds - b.lastDamagedSelf) <= 8.0 &&
+            ep.getDistance(b.lastDamagedSelfPos) <= 20.0 * 32.0)
+        {
+          nearProtected = true;
+        }
+      }
+      else if (ep.getDistance(target) <= 32.0 * 32.0)
+      {
+        nearProtected = true;
+      }
+      if (!nearProtected) continue;
+      const int d = static_cast<int>(ep.getDistance(armyCenter));
+      if (d < bestThreatDist)
+      {
+        bestThreatDist = d;
+        threatPos = ep;
+      }
     }
-    else if (o.target == "selfBase" && b.selfBase.isValid())
+
+    if (threatPos.isValid())
+    {
+      rt.defendAnchor_ = threatPos;
+      rt.defendAnchorUntilFrame_ = frame + 120;  // 5s commit hysteresis
+      target = threatPos;
+    }
+    else if (o.target == "selfBase" && b.lastDamagedSelfPosValid && (b.seconds - b.lastDamagedSelf) <= 6.0)
+    {
+      // Building was just hit by an enemy outside sight (e.g. high ground / fog): rush that spot.
+      rt.defendAnchor_ = b.lastDamagedSelfPos;
+      rt.defendAnchorUntilFrame_ = frame + 120;
+      target = b.lastDamagedSelfPos;
+    }
+    else if (rt.defendAnchor_.isValid() && frame < rt.defendAnchorUntilFrame_)
+    {
+      // Keep defenders committed to the last contact point briefly instead of snapping back
+      // to the rally point the instant an enemy flickers out of vision.
+      if (armyCenter.getDistance(rt.defendAnchor_) <= 4.0 * 32.0)
+      {
+        // Reached the contact point and area is clear: release lock smoothly.
+        rt.defendAnchorUntilFrame_ = 0;
+      }
+      else
+      {
+        target = rt.defendAnchor_;
+      }
+    }
+
+    const bool activeDefense = threatPos.isValid() ||
+                               (rt.defendAnchor_.isValid() && frame < rt.defendAnchorUntilFrame_);
+    if (!activeDefense && o.target == "selfBase" && b.selfBase.isValid())
     {
       // Peaceful guard duty: rally units ~7 tiles toward the open front of the base
       // (away from minerals) instead of piling onto the Command Center, and leave units
@@ -1470,23 +1810,17 @@ void issueArmyOrder(Runtime& rt, const Order& o)
       }
       for (size_t i = 0; i < army.size(); ++i)
       {
-        if (army[i]->isSieged()) continue;
-        if (army[i]->getDistance(target) > 5.0 * 32.0 && !army[i]->isAttacking())
-          army[i]->attack(target);
+        if (army[i]->getDistance(target) > 5.0 * 32.0)
+          issueCombatMove(self, army[i], target, false);
       }
       return;
     }
   }
 
   if (!target.isValid()) return;
+  const bool forceMove = (kind == "follow");
   for (size_t i = 0; i < army.size(); ++i)
-  {
-    if (army[i]->isSieged()) continue;
-    if (kind == "follow")
-      army[i]->move(target);
-    else
-      army[i]->attack(target);  // attack-move towards the target position
-  }
+    issueCombatMove(self, army[i], target, forceMove);
 }
 
 }  // namespace murphy

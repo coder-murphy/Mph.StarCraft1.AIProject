@@ -47,6 +47,7 @@ public partial class HudWindow : Window
         ["Terran_Science_Vessel"] = "科学球",
         ["Terran_Battlecruiser"] = "大舰",
         ["Terran_Command_Center"] = "基地",
+        ["Terran_Comsat_Station"] = "雷达",
         ["Terran_Supply_Depot"] = "补给",
         ["Terran_Refinery"] = "气矿",
         ["Terran_Barracks"] = "兵营",

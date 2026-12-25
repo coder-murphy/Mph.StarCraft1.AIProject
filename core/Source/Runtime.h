@@ -97,6 +97,8 @@ struct PlayerState
   double lastDamagedSelf;
   double lastDamagedAlly;
   double lastDamagedAny;
+  BWAPI::Position lastDamagedSelfPos;
+  bool lastDamagedSelfPosValid;
 
   bool allyExists;
   BWAPI::TilePosition selfBase;
@@ -116,6 +118,9 @@ struct PlayerState
   int mineralWorkers;
   int gasWorkers;
   int idleWorkers;
+  int localMineralPatches;  // live mineral patches around own completed depots
+  int localGeysers;         // geysers/refineries around own completed depots
+  int optimalWorkers;       // saturation target: 2 * localMineralPatches + 3 * localGeysers
   std::map<int, int> allCount;   // UnitType id -> owned count (completed + incomplete + production queue / eggs)
   std::map<int, int> doneCount;  // UnitType id -> completed count only
   std::set<int> techDone;        // completed TechType ids
@@ -124,6 +129,7 @@ struct PlayerState
   std::set<int> upgradingUpgrades;
   std::vector<BWAPI::Unit> combatUnits;         // completed own combat units
   std::vector<BWAPI::Unit> unfinishedBuildings; // own incomplete buildings (resume if stalled)
+  std::vector<BWAPI::Position> ownDepotPos;     // centers of own resource depots (main + expansions)
   BWAPI::Position armyCenter;
   bool armyCenterValid;
   std::vector<BWAPI::Position> visibleEnemyPos; // visible enemy units & buildings
@@ -201,6 +207,7 @@ public:
   bool expandCacheValid_;
   int expandScoutFrame_;
   int lastWorkerTrainFrame_;
+  int lastScanFrame_;
 
   // Attack sweep state shared with Executor (persists the current sweep destination so the
   // army does not oscillate between the base target and a sweep point).
@@ -208,6 +215,11 @@ public:
   bool attackSweepValid_;
   bool attackSearching_;
   std::vector<BWAPI::Position> attackVisited_;
+
+  // Base-defense hysteresis: keeps defenders committed to the last contact / under-attack
+  // building for a few seconds so units do not ping-pong between the front and rally point.
+  BWAPI::Position defendAnchor_;
+  int defendAnchorUntilFrame_;
 
   // Anti-contention: workers already dispatched to construct something. The structure does not
   // exist until the SCV/Probe arrives, so without this reservation every evaluation would send
@@ -258,6 +270,8 @@ private:
   void tickPlan();
   void sample();
   void refreshExpansionSites();
+  void ensureGroundDistFromMain(const BWAPI::TilePosition& origin);
+  int groundDistTiles(const BWAPI::TilePosition& tp, int w = 1, int h = 1) const;
   void exportStateSnapshot();
   void exportBlackBox();
   void resetRuntime();
@@ -298,5 +312,9 @@ private:
   bool firstTickLogged_;
   int snapshotCounter_;
   std::vector<std::string> eventRing_;
+  std::vector<int> groundDistFromMain_;
+  int groundDistW_;
+  int groundDistH_;
+  BWAPI::TilePosition groundDistOrigin_;
 };
 }  // namespace murphy

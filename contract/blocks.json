@@ -242,7 +242,7 @@
     },
     {
       "id": "trainWorker", "category": "prod", "title": "训练农民至",
-      "summary": "把农民数量补到目标值（含生产队列中的）。",
+      "summary": "把农民数量补到目标值（含生产队列中的）；设为 0 时自动按己方已完成基地周边 2×水晶 + 3×气矿动态饱和。",
       "params": [
         { "name": "target", "label": "目标数量", "type": "expr", "required": true },
         { "name": "when", "label": "启用条件", "type": "cond", "required": false }

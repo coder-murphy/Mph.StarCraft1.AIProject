@@ -25,7 +25,7 @@
         "cond": {
           "type": "any",
           "conds": [
-            { "type": "baseUnderAttack", "who": "self", "withinSeconds": 6 },
+            { "type": "baseUnderAttack", "who": "self", "withinSeconds": 8 },
             { "type": "threatAtLeast", "level": 3 }
           ]
         },
@@ -101,7 +101,12 @@
         "type": "ensureGas",
         "refineries": 1,
         "workers": 3,
-        "when": { "type": "workersAtLeast", "value": 8 }
+        "when": {
+          "type": "ownCountAtLeast",
+          "unit": "Terran_Barracks",
+          "value": 1,
+          "includePending": true
+        }
       },
       {
         "type": "if",
@@ -110,6 +115,12 @@
           {
             "type": "priority",
             "children": [
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": { "weight": "tech", "min": 2, "max": 5 },
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
               {
                 "type": "trainUnit",
                 "unit": "Terran_Medic",
@@ -182,13 +193,44 @@
             "children": [
               {
                 "type": "trainWorker",
-                "target": { "weight": "economy", "min": 14, "max": 22 }
+                "target": 0
               },
               { "type": "ensureSupply", "buffer": 2 },
               { "type": "buildBuilding", "building": "Terran_Barracks", "count": 1 },
               { "type": "buildBuilding", "building": "Terran_Barracks", "count": 2 },
-              { "type": "buildBuilding", "building": "Terran_Academy", "count": 1 },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Academy",
+                "count": 1,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Barracks", "value": 2, "includePending": true },
+                    { "type": "workersAtLeast", "value": 11 }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Factory",
+                "count": 1,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    { "type": "ownCountAtLeast", "unit": "Terran_Barracks", "value": 2, "includePending": true },
+                    { "type": "workersAtLeast", "value": 11 }
+                  ]
+                }
+              },
+              { "type": "buildBuilding", "building": "Terran_Machine_Shop", "count": 1 },
+              { "type": "buildBuilding", "building": "Terran_Comsat_Station", "count": 1 },
               { "type": "research", "tech": "Stim_Packs" },
+              {
+                "type": "trainUnit",
+                "unit": "Terran_Siege_Tank_Tank_Mode",
+                "count": { "weight": "tech", "min": 2, "max": 5 },
+                "when": { "type": "gasAtLeast", "value": 100 }
+              },
               {
                 "type": "trainUnit",
                 "unit": "Terran_Medic",
@@ -206,18 +248,10 @@
                 "unit": "Terran_Marine",
                 "count": { "weight": "army", "min": 14, "max": 24 }
               },
+              { "type": "research", "tech": "Tank_Siege_Mode" },
               { "type": "buildBuilding", "building": "Terran_Engineering_Bay", "count": 1 },
               { "type": "research", "tech": "Terran_Infantry_Weapons" },
               { "type": "research", "tech": "Terran_Infantry_Armor" },
-              { "type": "buildBuilding", "building": "Terran_Factory", "count": 1 },
-              { "type": "buildBuilding", "building": "Terran_Machine_Shop", "count": 1 },
-              {
-                "type": "trainUnit",
-                "unit": "Terran_Siege_Tank_Tank_Mode",
-                "count": { "weight": "tech", "min": 2, "max": 5 },
-                "when": { "type": "gasAtLeast", "value": 100 }
-              },
-              { "type": "research", "tech": "Tank_Siege_Mode" },
               {
                 "type": "expand",
                 "targetCount": 2,
@@ -227,6 +261,12 @@
                 "type": "ensureGas",
                 "refineries": 2,
                 "workers": 3,
+                "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Terran_Comsat_Station",
+                "count": 2,
                 "when": { "type": "ownCountAtLeast", "unit": "Terran_Command_Center", "value": 2, "includePending": false }
               }
             ]
