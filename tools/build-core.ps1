@@ -4,7 +4,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$proj = Join-Path $root "core\MurphyAIModule.vcxproj"
+$proj = Join-Path $root "core\ScAiModule.vcxproj"
 $bwapiRoot = Join-Path $root "Runtime\BWAPI\Release_Binary"
 if (-not (Test-Path (Join-Path $bwapiRoot "BWAPILIB\BWAPILIB.vcxproj"))) {
   throw "BWAPI 4.4.0 Release_Binary not found at $bwapiRoot. Place the official BWAPI 4.4.0 Release_Binary folder there first."

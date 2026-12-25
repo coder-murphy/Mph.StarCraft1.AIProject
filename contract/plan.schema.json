@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "murphy://contract/plan.schema.json",
-  "title": "Murphy AI Plan",
-  "description": "Murphy AI 积木方案根结构（第一阶段契约 v1）。一套方案 = 发育权重 profile + 决策树 decision + 生产树 production。",
+  "$id": "sc-ai://contract/plan.schema.json",
+  "title": "SC AI Plan",
+  "description": "SC AI 积木方案根结构（第一阶段契约 v1）。一套方案 = 发育权重 profile + 决策树 decision + 生产树 production。",
   "type": "object",
   "required": ["meta", "profile", "decision", "production"],
   "additionalProperties": false,

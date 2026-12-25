@@ -1,4 +1,4 @@
-# Murphy AI Runtime 契约 v1
+# SC AI Runtime 契约 v1
 
 第一阶段约定（2026-12-20）。Runtime 尚未实现；本契约是 **C++ 积木运行时** 与 **Web 积木编辑器** 的共同接口。
 
@@ -287,7 +287,7 @@ exec.tick():
 
 ## 8. 实现状态（契约 v1，持续演进）
 
-工程：`core/MurphyAIModule.vcxproj`（原 `MurphyAIModule/`，2026-12-22 重构迁移至 `core/`；v143，Win32，Debug/Release；`ProjectReference` → `Runtime/BWAPI/Release_Binary/BWAPILIB/BWAPILIB.vcxproj`）
+工程：`core/ScAiModule.vcxproj`（原 `MurphyAIModule.vcxproj`，v143，Win32，Debug/Release；`ProjectReference` → `Runtime/BWAPI/Release_Binary/BWAPILIB/BWAPILIB.vcxproj`）
 
 > 注：上文 §3 伪代码为契约 v1 初版单 DEMAND 概念模型；实际实现已自第七、八轮演进为 **5 通道独立并行（`DemandSet`: train / build / expand / research / worker）+ `PlayerState` 只读快照**，契约 JSON Schema 与积木语义完全兼容。
 
@@ -296,7 +296,7 @@ exec.tick():
 | `Source/Json.h/.cpp` | 零依赖 JSON DOM + 解析器（对象/数组/字符串/数字/布尔/null，`\u` 与代理对转 UTF-8，嵌套深度上限 64） |
 | `Source/Runtime.h/.cpp` | Profile、Blackboard 采样、plan 加载 + mtime 热重载、`evalExpr` / `evalCond` / 决策树 `runDecision` / 生产树 `evalProd`、聊天指令与 `playerOrder` 解析、日志 |
 | `Source/Executor.h/.cpp` | 生产 Demand 落地：`tryBuildStructure`（近基地 / 气矿 / 扩张选点）、`tryTrain`、`tryAssignGas`、`tryResearch`；`issueArmyOrder`（attack/defend/assist/follow/retreat/scout） |
-| `Source/MurphyAIModule.h/.cpp`、`Source/Dll.cpp` | `BWAPI::AIModule` 回调转发；导出 `gameInit` / `newAIModule` |
+| `Source/ScAiModule.h/.cpp`、`Source/Dll.cpp` | `BWAPI::AIModule` 回调转发；导出 `gameInit` / `newAIModule` |
 | `Source/Executor.cpp` | 执行节流：`kActionGap = 2` 帧、`kOrderGap = 12` 帧 |
 
 实现取舍（与上文伪代码/契约的对应）：
@@ -454,7 +454,7 @@ exec.tick():
   - **`ZergStrategy.h/.cpp`**：菌毯感知紧凑选址（遍历全部己方基地/二本/三本）、幼虫防饥饿门控（`allowWorkerTrain`，防止工蜂永久抢死战斗兵）、36 人口后双领主并发、虫族建筑与单位 Morph、地刺自动潜地/起身、领主随军反隐与残血回撤。
   - **`ProtossStrategy.h/.cpp`**：水晶电网感知选址（水晶塔优先开阔地并保持 5–7 格间距，耗电建筑围绕全部已完成水晶塔并检查 `hasPower`）、双圣堂合体（白球/黑球）、航母小飞机与金甲炮弹自动补充、OB 随军反隐、电兵心灵风暴（对 3+ 敌军集群自动释放）。
 - 聊天：`onSendText` 里 `reload`、`plan <name>` 为命令；其余文本与 `onReceiveText`（来自自己或盟友）解析为 `playerOrder`（60 秒过期）——ASCII 关键词 `attack/go`、`defend/come back`、`follow`、`hold/stop`、`assist/help`，以及 GBK 编码的中文关键词（进攻/回来/防守/跟我/停/协防）。
-- 日志：`bwapi-data/write/murphy.log`（plan loaded、mode/order 变更、playerOrder、game end、player left）；`bwapi-data/write/plan-errors.log`（缺失/解析失败/未知积木，按 key 去重）。
+- 日志：`bwapi-data/write/scai.log`（plan loaded、mode/order 变更、playerOrder、game end、player left）；`bwapi-data/write/plan-errors.log`（缺失/解析失败/未知积木，按 key 去重）。
 - 部署：`bwapi-data/AI/Mph.StarCraft1.AIProject.dll`；方案 `bwapi-data/AI/plans/coop_terran.json`（来自 `plans/coop_terran.json`）；`bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/Mph.StarCraft1.AIProject.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。
 
 构建与部署命令（BuildTools 2022，Release|Win32）：
@@ -471,4 +471,4 @@ powershell -ExecutionPolicy Bypass -File tools\deploy-core.ps1 -ClientDir "<Star
 2. 残楼续建：手动拉走或模拟打断 SCV 后，未完成建筑能由空闲/采矿 SCV 自动续建，不卡人口/不卡科技。
 3. 科技与经济流程：SCV / Marine / 3 Barracks / Refinery + 采气 / Academy + `Stim_Packs` / Engineering Bay + `Terran_Infantry_Weapons` / 分矿扩张全链路跑通。
 4. 军事与协作：`attack`（含无敌情扫图不振荡）、`defend`、`assist` 与聊天指令（`reload`、`plan <name>`、中文/英文玩家指令）。
-5. 黑匣子观测：对局中每 ~12s 及终局正常产出 `state.json` / `blackbox.json` / `murphy.log`，`plan-errors.log` 无异常报错，且 WPF `configurator/` 可正常读取展示。
+5. 黑匣子观测：对局中实时产出 `state.json` / `blackbox.json` / `scai.log`，`plan-errors.log` 无异常报错，且 WPF `configurator/` 可正常读取展示。

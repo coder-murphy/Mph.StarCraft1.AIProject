@@ -5,9 +5,9 @@
 #include <string>
 #include <vector>
 
-namespace murphy
+namespace scai
 {
-// Minimal read-only JSON DOM used by the Murphy AI runtime (no external dependencies).
+// Minimal read-only JSON DOM used by the SC AI runtime (no external dependencies).
 class Json
 {
 public:

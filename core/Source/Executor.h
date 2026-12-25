@@ -5,7 +5,7 @@
 
 #include "Runtime.h"
 
-namespace murphy
+namespace scai
 {
 // Executes production demands (build/train/research/gas) and issues army orders.
 // NOTE: the actual demand handlers are free functions in Executor.cpp (not members) on
@@ -32,4 +32,4 @@ private:
   int nextOrderFrame_;
   std::string lastOrderKey_;
 };
-}  // namespace murphy
+}  // namespace scai

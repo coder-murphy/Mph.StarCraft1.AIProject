@@ -7,7 +7,7 @@
 #include "PlacementUtil.h"
 #include "Runtime.h"
 
-namespace murphy
+namespace scai
 {
 using namespace placement;
 
@@ -657,4 +657,4 @@ void TerranStrategy::microSpecialUnits(Runtime& rt)
     }
   }
 }
-}  // namespace murphy
+}  // namespace scai

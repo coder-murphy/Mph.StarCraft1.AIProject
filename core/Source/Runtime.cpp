@@ -11,12 +11,12 @@
 #include "Executor.h"
 #include "RaceStrategyFactory.h"
 
-namespace murphy
+namespace scai
 {
 namespace
 {
 const char* kAiName = "Gemini Polaris v1.0";
-const char* kLogPath = "bwapi-data/write/murphy.log";
+const char* kLogPath = "bwapi-data/write/scai.log";
 const char* kErrPath = "bwapi-data/write/plan-errors.log";
 const char* kPlanDir = "bwapi-data/AI/plans/";
 const char* kDefaultPlan = "coop_terran";
@@ -1435,7 +1435,7 @@ void Runtime::exportStateSnapshot()
   MoveFileExA(tmpPath, "bwapi-data/write/state.json", MOVEFILE_REPLACE_EXISTING);
 }
 
-// Writes the black box: the last 200 events (murphy.log lines + command trace) with timestamps.
+// Writes the black box: the last 200 events (scai.log lines + command trace) with timestamps.
 void Runtime::exportBlackBox()
 {
   std::string s;
@@ -2286,4 +2286,4 @@ void Runtime::onReceiveText(BWAPI::Player player, const std::string& text)
     parsePlayerOrder(text, bb_.seconds);
   }
 }
-}  // namespace murphy
+}  // namespace scai

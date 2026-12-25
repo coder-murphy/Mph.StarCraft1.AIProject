@@ -2,7 +2,7 @@
 
 #include "IRaceStrategy.h"
 
-namespace murphy
+namespace scai
 {
 // Zerg race-specialized strategy:
 //   - Creep-aware compact placement around all own Hatcheries/Lairs/Hives.
@@ -38,4 +38,4 @@ public:
 private:
   int lastOverlordOrderFrame_;
 };
-}  // namespace murphy
+}  // namespace scai

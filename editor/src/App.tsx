@@ -276,7 +276,7 @@ export function App() {
   };
 
   const handleExportDownload = () => {
-    const name = plan.meta.name.trim() || 'murphy_plan';
+    const name = plan.meta.name.trim() || 'sc_ai_plan';
     const blob = new Blob([JSON.stringify(plan, null, 2) + '\n'], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -321,7 +321,7 @@ export function App() {
           <div className="brand">
             <Cpu size={20} className="brand-icon" />
             <div>
-              <div className="brand-title">MURPHY · 积木编辑器</div>
+              <div className="brand-title">SC AI · 积木编辑器</div>
               <div className="brand-sub">契约 v1 · Ajv 2020-12 实时校验</div>
             </div>
           </div>

@@ -7,7 +7,7 @@
 #include "PlacementUtil.h"
 #include "Runtime.h"
 
-namespace murphy
+namespace scai
 {
 using namespace placement;
 
@@ -405,4 +405,4 @@ void ZergStrategy::microSpecialUnits(Runtime& rt)
     }
   }
 }
-}  // namespace murphy
+}  // namespace scai

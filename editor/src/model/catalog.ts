@@ -212,7 +212,7 @@ export function createBlankPlan(name = 'new_plan'): Plan {
     meta: {
       name,
       title: '新建人族方案',
-      description: '由 Murphy 积木编辑器创建',
+      description: '由 SC AI 积木编辑器创建',
       version: 1,
       race: 'Terran',
       evalEveryFrames: 12,

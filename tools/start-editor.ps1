@@ -22,7 +22,7 @@ try {
     & npm.cmd install
     if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
   }
-  Write-Host "Starting Murphy Block Editor on http://localhost:$Port ..."
+  Write-Host "Starting SC AI Block Editor on http://localhost:$Port ..."
   & npm.cmd run dev -- --port $Port --open
 } finally {
   Pop-Location

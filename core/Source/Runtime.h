@@ -11,7 +11,7 @@
 #include "IRaceStrategy.h"
 #include "Json.h"
 
-namespace murphy
+namespace scai
 {
 class Executor;
 
@@ -242,7 +242,7 @@ public:
   // while, and a build demand that could not be placed is cooled down briefly so it does not
   // starve the other build items queued behind it in the same channel.
   // ---- black-box debugging support ----
-  // Event ring buffer (murphy.log lines + command trace) is dumped to
+  // Event ring buffer (scai.log lines + command trace) is dumped to
   // bwapi-data/write/blackbox.json every state export and on game end; per-channel executor
   // state is mirrored here by Executor::tick so the snapshot shows in-flight demands/retries.
   struct ChannelDebug
@@ -321,4 +321,4 @@ private:
   int groundDistH_;
   BWAPI::TilePosition groundDistOrigin_;
 };
-}  // namespace murphy
+}  // namespace scai

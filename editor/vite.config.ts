@@ -7,7 +7,7 @@ import react from '@vitejs/plugin-react';
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PLANS_DIR = path.join(REPO_ROOT, 'plans');
 const CONTRACT_DIR = path.join(REPO_ROOT, 'contract');
-const CONFIG_PATH = path.join(__dirname, '.murphy-editor.json');
+const CONFIG_PATH = path.join(__dirname, '.sc-ai-editor.json');
 
 function safePlanName(raw: string): string | null {
   const clean = raw.replace(/\.json$/i, '').trim();
@@ -75,9 +75,9 @@ function readEditorConfig(): { clientDir: string } {
   return { clientDir: '' };
 }
 
-function murphyLocalApiPlugin(): Plugin {
+function scAiLocalApiPlugin(): Plugin {
   return {
-    name: 'murphy-local-api',
+    name: 'sc-ai-local-api',
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const url = (req.url || '').split('?')[0];
@@ -200,7 +200,7 @@ function murphyLocalApiPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), murphyLocalApiPlugin()],
+  plugins: [react(), scAiLocalApiPlugin()],
   resolve: {
     alias: {
       '@contract': CONTRACT_DIR,

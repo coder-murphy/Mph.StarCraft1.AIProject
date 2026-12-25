@@ -12,7 +12,7 @@
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{7B3E1A52-9C4D-4F6E-8A21-6D5C2F0E9B14}</ProjectGuid>
-    <RootNamespace>MurphyAIModule</RootNamespace>
+    <RootNamespace>ScAiModule</RootNamespace>
     <Keyword>Win32Proj</Keyword>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -46,7 +46,7 @@
     <ClCompile>
       <Optimization>Disabled</Optimization>
       <AdditionalIncludeDirectories>..\Runtime\BWAPI\Release_Binary\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>NOMINMAX;WIN32;_WIN32_WINNT=0x0501;NTDDI_VERSION=0x05010300;_DEBUG;_WINDOWS;_USRDLL;MURPHYAIMODULE_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NOMINMAX;WIN32;_WIN32_WINNT=0x0501;NTDDI_VERSION=0x05010300;_DEBUG;_WINDOWS;_USRDLL;SCAIMODULE_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <MinimalRebuild>false</MinimalRebuild>
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
@@ -70,7 +70,7 @@
       <Optimization>MaxSpeed</Optimization>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <AdditionalIncludeDirectories>..\Runtime\BWAPI\Release_Binary\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>NOMINMAX;WIN32;_WIN32_WINNT=0x0501;NTDDI_VERSION=0x05010300;NDEBUG;_WINDOWS;_USRDLL;MURPHYAIMODULE_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NOMINMAX;WIN32;_WIN32_WINNT=0x0501;NTDDI_VERSION=0x05010300;NDEBUG;_WINDOWS;_USRDLL;SCAIMODULE_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <PrecompiledHeader>
@@ -95,7 +95,7 @@
     <ClCompile Include="Source\Json.cpp" />
     <ClCompile Include="Source\Runtime.cpp" />
     <ClCompile Include="Source\Executor.cpp" />
-    <ClCompile Include="Source\MurphyAIModule.cpp" />
+    <ClCompile Include="Source\ScAiModule.cpp" />
     <ClCompile Include="Source\RaceStrategyFactory.cpp" />
     <ClCompile Include="Source\TerranStrategy.cpp" />
     <ClCompile Include="Source\ZergStrategy.cpp" />
@@ -105,7 +105,7 @@
     <ClInclude Include="Source\Json.h" />
     <ClInclude Include="Source\Runtime.h" />
     <ClInclude Include="Source\Executor.h" />
-    <ClInclude Include="Source\MurphyAIModule.h" />
+    <ClInclude Include="Source\ScAiModule.h" />
     <ClInclude Include="Source\PlacementUtil.h" />
     <ClInclude Include="Source\IRaceStrategy.h" />
     <ClInclude Include="Source\RaceStrategyFactory.h" />

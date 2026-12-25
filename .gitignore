@@ -84,6 +84,7 @@ core/Release/
 core/Debug/
 core/Win32/
 core/x64/
+core/ScAiModule/
 core/MurphyAIModule/
 # leftover local intermediates of the old MurphyAIModule/ layout (pre-core/ move)
 /MurphyAIModule/
@@ -101,6 +102,7 @@ configurator/Assets/Background/*
 editor/node_modules/
 editor/dist/
 editor/public/contract/
+editor/.sc-ai-editor.json
 editor/.murphy-editor.json
 *.vcxproj.user
 *.suo

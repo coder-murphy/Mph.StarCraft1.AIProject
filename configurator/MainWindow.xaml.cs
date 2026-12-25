@@ -121,7 +121,7 @@ public partial class MainWindow : Window
         var d = new DirectoryInfo(AppContext.BaseDirectory);
         for (int i = 0; i < 8 && d != null; ++i, d = d.Parent)
         {
-            if (File.Exists(Path.Combine(d.FullName, "core", "MurphyAIModule.vcxproj")))
+            if (File.Exists(Path.Combine(d.FullName, "core", "ScAiModule.vcxproj")))
                 return d.FullName;
         }
         return null;

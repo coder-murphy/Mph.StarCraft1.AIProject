@@ -4,7 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace murphy
+namespace scai
 {
 namespace
 {
@@ -344,4 +344,4 @@ void Json::set(const std::string& key, const Json& v)
 {
   if (type_ == Type::Object) obj_[key] = v;
 }
-}  // namespace murphy
+}  // namespace scai

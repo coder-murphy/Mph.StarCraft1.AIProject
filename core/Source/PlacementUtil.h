@@ -6,7 +6,7 @@
 
 #include "Runtime.h"
 
-namespace murphy
+namespace scai
 {
 namespace placement
 {
@@ -113,4 +113,4 @@ inline BWAPI::Position nearestVisibleEnemyPos(const PlayerState& st, const BWAPI
   return best;
 }
 }  // namespace placement
-}  // namespace murphy
+}  // namespace scai

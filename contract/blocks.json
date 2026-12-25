@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "contractVersion": 1,
-  "description": "Murphy AI 首批积木目录（契约 v1）。GUI 用 title/summary/params 渲染；Runtime 用 id/params 解析。",
+  "description": "SC AI 首批积木目录（契约 v1）。GUI 用 title/summary/params 渲染；Runtime 用 id/params 解析。",
 
   "weights": [
     { "id": "economy",    "title": "经济扩张", "default": 60, "description": "农民数量与采矿效率的目标规模" },

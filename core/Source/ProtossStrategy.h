@@ -2,7 +2,7 @@
 
 #include "IRaceStrategy.h"
 
-namespace murphy
+namespace scai
 {
 // Protoss race-specialized strategy:
 //   - Pylon-power-aware placement (Pylons seek open power space; powered buildings search
@@ -37,4 +37,4 @@ private:
   int lastStormFrame_;
   int lastObserverOrderFrame_;
 };
-}  // namespace murphy
+}  // namespace scai

@@ -7,7 +7,7 @@
 
 #include "PlacementUtil.h"
 
-namespace murphy
+namespace scai
 {
 using namespace placement;
 
@@ -921,4 +921,4 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     issueCombatMove(self, army[i], target, forceMove);
 }
 
-}  // namespace murphy
+}  // namespace scai

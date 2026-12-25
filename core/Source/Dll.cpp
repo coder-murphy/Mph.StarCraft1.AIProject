@@ -1,7 +1,7 @@
 #include <BWAPI.h>
 #include <Windows.h>
 
-#include "MurphyAIModule.h"
+#include "ScAiModule.h"
 
 extern "C" __declspec(dllexport) void gameInit(BWAPI::Game* game)
 {
@@ -24,5 +24,5 @@ BOOL APIENTRY DllMain(HANDLE hModule, DWORD ul_reason_for_call, LPVOID lpReserve
 
 extern "C" __declspec(dllexport) BWAPI::AIModule* newAIModule()
 {
-  return new MurphyAIModule();
+  return new ScAiModule();
 }

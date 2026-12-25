@@ -5,11 +5,11 @@
 #include "Runtime.h"
 
 // BWAPI AI module entry: forwards callbacks to the block runtime.
-class MurphyAIModule : public BWAPI::AIModule
+class ScAiModule : public BWAPI::AIModule
 {
 public:
-  MurphyAIModule();
-  virtual ~MurphyAIModule();
+  ScAiModule();
+  virtual ~ScAiModule();
 
   virtual void onStart() override;
   virtual void onEnd(bool isWinner) override;
@@ -19,5 +19,5 @@ public:
   virtual void onPlayerLeft(BWAPI::Player player) override;
 
 private:
-  murphy::Runtime runtime_;
+  scai::Runtime runtime_;
 };

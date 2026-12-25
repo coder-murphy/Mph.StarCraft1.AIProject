@@ -4,7 +4,7 @@
 #include "TerranStrategy.h"
 #include "ZergStrategy.h"
 
-namespace murphy
+namespace scai
 {
 namespace
 {
@@ -37,4 +37,4 @@ std::unique_ptr<IRaceStrategy> RaceStrategyFactory::createStrategyFromRace(BWAPI
     return createStrategyFromRace("protoss");
   return createStrategyFromRace("terran");
 }
-}  // namespace murphy
+}  // namespace scai

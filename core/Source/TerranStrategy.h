@@ -4,7 +4,7 @@
 
 #include "IRaceStrategy.h"
 
-namespace murphy
+namespace scai
 {
 // Terran race-specialized strategy:
 //   - SimCity grid clustering (2x2 Depots, aligned Barracks, vertical Factory/Starport columns
@@ -44,4 +44,4 @@ private:
   std::map<int, int> repairTriedFrame_;
   int lastScanFrame_;
 };
-}  // namespace murphy
+}  // namespace scai

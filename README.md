@@ -43,7 +43,7 @@ flowchart LR
     C --> R["core/<br/>C++ BWAPI AIModule DLL<br/>5通道运行时 + PlayerState"]
     E -->|"原子写 (.tmp -> rename)"| P["plans/*.json<br/>bwapi-data/AI/plans/"]
     P -->|"mtime 热重载"| R
-    R -->|"每 ~12s / 终局转储"| W["bwapi-data/write/<br/>state.json · blackbox.json · murphy.log"]
+    R -->|"每 ~1s / 终局转储"| W["bwapi-data/write/<br/>state.json · blackbox.json · scai.log"]
     W -->|"实时遥测"| E
     W -->|"对局监控面板"| G["configurator/<br/>WPF + MaterialDesign<br/>桌面配置与启动器"]
     G -->|"部署 DLL + 方案 / 启动 Chaoslauncher"| R
@@ -74,7 +74,7 @@ flowchart LR
 
 | 路径 | 内容 |
 | --- | --- |
-| `core/` | C++ BWAPI `AIModule` DLL 工程（`MurphyAIModule.vcxproj`、`Source/`）：零依赖 JSON 解析、双树求值、5 通道执行器、建筑学选址、残楼续建、黑匣子日志。 |
+| `core/` | C++ BWAPI `AIModule` DLL 工程（`ScAiModule.vcxproj`、`Source/`）：零依赖 JSON 解析、双树求值、5 通道执行器、三族策略工厂、建筑学选址、残楼续建、黑匣子日志。 |
 | `contract/` | 单一事实源：`plan.schema.json`、`blocks.json`、`runtime-contract.md`。 |
 | `plans/` | 示例方案（`coop_terran.json` 等，可由编辑器直接读写）。 |
 | `editor/` | Vite + React + TypeScript + Ajv Web 积木编辑器（含本地原子写入与遥测中间件）。 |
@@ -101,7 +101,7 @@ powershell -ExecutionPolicy Bypass -File tools\deploy-core.ps1 -ClientDir "C:\Pa
 客户端目录须为包含 `bwapi-data/` 与 `Chaoslauncher.exe` 的 **StarCraft 1.16.1 + BWAPI** 目录。脚本会复制 `core/Release/Mph.StarCraft1.AIProject.dll` → `bwapi-data/AI/`、`plans/coop_terran.json` → `bwapi-data/AI/plans/`，并更新 `bwapi.ini`（原文件备份为 `bwapi.ini.bak`）。
 
 运行时输出文件（位于 `bwapi-data/write/`）：
-- `murphy.log` — 带时间戳的状态/模式/指令/异常日志
+- `scai.log` — 带时间戳的状态/模式/指令/异常日志
 - `state.json` — 只读状态快照（资源、人口、工人、单位普查、科技升级、残楼、预留、黑名单、5 通道状态、分矿候选、敌情）
 - `blackbox.json` — 最近 200 条状态与命令流水黑匣子
 - `plan-errors.log` — 方案解析错误与未知积木/类型告警

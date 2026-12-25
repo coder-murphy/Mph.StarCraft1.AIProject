@@ -2,7 +2,7 @@
 
 #include <BWAPI.h>
 
-namespace murphy
+namespace scai
 {
 class Runtime;
 struct PlayerState;
@@ -51,4 +51,4 @@ public:
   // Periodic race-specific unit micro (Stim/Siege/Comsat, Lurker/Overlord, Carrier/Reaver/Observer/Storm).
   virtual void microSpecialUnits(Runtime& rt) = 0;
 };
-}  // namespace murphy
+}  // namespace scai
