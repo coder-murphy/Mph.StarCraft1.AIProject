@@ -3,10 +3,12 @@
 #include <BWAPI.h>
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "IRaceStrategy.h"
 #include "Json.h"
 
 namespace murphy
@@ -187,9 +189,11 @@ public:
   void onReceiveText(BWAPI::Player player, const std::string& text);
   void onPlayerLeft(BWAPI::Player player);
 
-  // Accessors used by Executor.
+  // Accessors used by Executor and race strategies.
   PlayerState& bb() { return bb_; }
   const PlayerState& bb() const { return bb_; }
+  IRaceStrategy& raceStrategy() { return *raceStrategy_; }
+  const IRaceStrategy& raceStrategy() const { return *raceStrategy_; }
   void logLine(const std::string& msg);
   void logOnce(const std::string& key, const std::string& msg);
   int countOwn(BWAPI::UnitType type, bool includePending);
@@ -207,7 +211,6 @@ public:
   bool expandCacheValid_;
   int expandScoutFrame_;
   int lastWorkerTrainFrame_;
-  int lastScanFrame_;
 
   // Attack sweep state shared with Executor (persists the current sweep destination so the
   // army does not oscillate between the base target and a sweep point).
@@ -304,6 +307,7 @@ private:
   int evalEvery_;
   PlayerState bb_;
   Executor* exec_;
+  std::unique_ptr<IRaceStrategy> raceStrategy_;
   std::set<std::string> warned_;
   std::map<std::string, double> nodeLastRun_;
   std::map<int, int> lastHp_;

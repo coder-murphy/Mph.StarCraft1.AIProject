@@ -1,0 +1,40 @@
+#pragma once
+
+#include "IRaceStrategy.h"
+
+namespace murphy
+{
+// Protoss race-specialized strategy:
+//   - Pylon-power-aware placement (Pylons seek open power space; powered buildings search
+//     around all completed Pylons with Dragoon-safe walkways).
+//   - Archon / Dark Archon 2-Templar merge production.
+//   - Unit micro: Carrier Interceptor & Reaver Scarab auto-ammo, Observer mobile detection,
+//     High Templar auto Psionic Storm on enemy clusters.
+class ProtossStrategy : public IRaceStrategy
+{
+public:
+  ProtossStrategy();
+
+  const char* raceName() const override { return "protoss"; }
+  void reset() override;
+
+  int countEquivalentUnits(const PlayerState& st, BWAPI::UnitType type, bool includePending) const override { (void)st; (void)type; (void)includePending; return 0; }
+  int maxConcurrentSupplyProviders(const Runtime& rt) const override;
+
+  bool isSpecialBuildType(BWAPI::UnitType type) const override { (void)type; return false; }
+  bool canBuildSpecial(const Runtime& rt, BWAPI::UnitType type) const override { (void)rt; (void)type; return false; }
+  bool tryBuildSpecial(Runtime& rt, const Demand& d) override { (void)rt; (void)d; return false; }
+
+  bool isSpecialTrainType(BWAPI::UnitType type) const override;
+  bool hasIdleSpecialProducer(const Runtime& rt, BWAPI::UnitType type) const override;
+  bool tryTrainSpecial(Runtime& rt, const Demand& d, int reserveM, int reserveG) override;
+
+  BWAPI::TilePosition findBuildTile(const Runtime& rt, const BWAPI::TilePosition& base, BWAPI::UnitType type) override;
+  void maintainBase(Runtime& rt) override { (void)rt; }
+  void microSpecialUnits(Runtime& rt) override;
+
+private:
+  int lastStormFrame_;
+  int lastObserverOrderFrame_;
+};
+}  // namespace murphy

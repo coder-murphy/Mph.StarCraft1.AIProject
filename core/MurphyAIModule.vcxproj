@@ -96,12 +96,22 @@
     <ClCompile Include="Source\Runtime.cpp" />
     <ClCompile Include="Source\Executor.cpp" />
     <ClCompile Include="Source\MurphyAIModule.cpp" />
+    <ClCompile Include="Source\RaceStrategyFactory.cpp" />
+    <ClCompile Include="Source\TerranStrategy.cpp" />
+    <ClCompile Include="Source\ZergStrategy.cpp" />
+    <ClCompile Include="Source\ProtossStrategy.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Source\Json.h" />
     <ClInclude Include="Source\Runtime.h" />
     <ClInclude Include="Source\Executor.h" />
     <ClInclude Include="Source\MurphyAIModule.h" />
+    <ClInclude Include="Source\PlacementUtil.h" />
+    <ClInclude Include="Source\IRaceStrategy.h" />
+    <ClInclude Include="Source\RaceStrategyFactory.h" />
+    <ClInclude Include="Source\TerranStrategy.h" />
+    <ClInclude Include="Source\ZergStrategy.h" />
+    <ClInclude Include="Source\ProtossStrategy.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Runtime\BWAPI\Release_Binary\BWAPILIB\BWAPILIB.vcxproj">

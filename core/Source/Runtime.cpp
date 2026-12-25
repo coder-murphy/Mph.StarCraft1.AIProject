@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "Executor.h"
+#include "RaceStrategyFactory.h"
 
 namespace murphy
 {
@@ -237,6 +238,7 @@ Runtime::Runtime()
     planMissingLogged_(false),
     evalEvery_(12),
     exec_(new Executor()),
+    raceStrategy_(RaceStrategyFactory::createStrategyFromRace("terran")),
     firstTickLogged_(false)
 {
   lastDemandLog_.clear();
@@ -244,7 +246,6 @@ Runtime::Runtime()
   expandCacheValid_ = false;
   expandScoutFrame_ = -100000;
   lastWorkerTrainFrame_ = -100000;
-  lastScanFrame_ = -100000;
   attackSweep_ = BWAPI::Positions::None;
   attackSweepValid_ = false;
   attackSearching_ = false;
@@ -356,7 +357,6 @@ void Runtime::resetRuntime()
   expandCacheValid_ = false;
   expandScoutFrame_ = -100000;
   lastWorkerTrainFrame_ = -100000;
-  lastScanFrame_ = -100000;
   attackSweep_ = BWAPI::Positions::None;
   attackSweepValid_ = false;
   attackSearching_ = false;
@@ -373,16 +373,21 @@ void Runtime::resetRuntime()
   groundDistH_ = 0;
   groundDistOrigin_ = BWAPI::TilePositions::None;
   for (int i = 0; i < ChCount; ++i) channelDebug[i] = ChannelDebug();
+  if (raceStrategy_) raceStrategy_->reset();
   if (exec_) exec_->reset();
 }
 
 void Runtime::onStart()
 {
   resetRuntime();
+  if (BWAPI::Broodwar->self())
+    raceStrategy_ = RaceStrategyFactory::createStrategyFromRace(BWAPI::Broodwar->self()->getRace());
+  else
+    raceStrategy_ = RaceStrategyFactory::createStrategyFromRace("terran");
   planPath_ = std::string(kPlanDir) + kDefaultPlan + ".json";
   reloadPlanIfChanged();
   if (exec_) exec_->reset();
-  logLine(std::string("ai started: ") + kAiName);
+  logLine(std::string("ai started: ") + kAiName + " (raceStrategy=" + raceStrategy_->raceName() + ")");
   if (!BWAPI::Broodwar->isReplay())
   {
     if (planValid_)
@@ -1474,19 +1479,8 @@ int Runtime::countOwn(BWAPI::UnitType type, bool includePending)
 {
   if (!type.isValid() || type == BWAPI::UnitTypes::Unknown || type == BWAPI::UnitTypes::None) return 0;
   int n = includePending ? bb_.countAll(type) : bb_.countDone(type);
-  // Count equivalent morphed forms so Siege Tanks / Lair / Hive / Greater Spire do not make
-  // production trees think the base unit/structure vanished.
-  if (type == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode)
-    n += includePending ? bb_.countAll(BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode)
-                        : bb_.countDone(BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode);
-  else if (type == BWAPI::UnitTypes::Zerg_Hatchery)
-    n += (includePending ? (bb_.countAll(BWAPI::UnitTypes::Zerg_Lair) + bb_.countAll(BWAPI::UnitTypes::Zerg_Hive))
-                         : (bb_.countDone(BWAPI::UnitTypes::Zerg_Lair) + bb_.countDone(BWAPI::UnitTypes::Zerg_Hive)));
-  else if (type == BWAPI::UnitTypes::Zerg_Lair)
-    n += includePending ? bb_.countAll(BWAPI::UnitTypes::Zerg_Hive) : bb_.countDone(BWAPI::UnitTypes::Zerg_Hive);
-  else if (type == BWAPI::UnitTypes::Zerg_Spire)
-    n += includePending ? bb_.countAll(BWAPI::UnitTypes::Zerg_Greater_Spire)
-                        : bb_.countDone(BWAPI::UnitTypes::Zerg_Greater_Spire);
+  if (raceStrategy_)
+    n += raceStrategy_->countEquivalentUnits(bb_, type, includePending);
   if (includePending)
   {
     // Buildings dispatched to a worker but not yet started (the worker is still walking to the
@@ -1543,14 +1537,8 @@ bool Runtime::prereqsMet(BWAPI::UnitType type)
   {
     if (it->first == BWAPI::UnitTypes::None || !it->first.isValid()) continue;
     int have = bb_.countDone(it->first);
-    if (it->first == BWAPI::UnitTypes::Zerg_Hatchery)
-      have += bb_.countDone(BWAPI::UnitTypes::Zerg_Lair) + bb_.countDone(BWAPI::UnitTypes::Zerg_Hive);
-    else if (it->first == BWAPI::UnitTypes::Zerg_Lair)
-      have += bb_.countDone(BWAPI::UnitTypes::Zerg_Hive);
-    else if (it->first == BWAPI::UnitTypes::Zerg_Spire)
-      have += bb_.countDone(BWAPI::UnitTypes::Zerg_Greater_Spire);
-    else if (it->first == BWAPI::UnitTypes::Terran_Siege_Tank_Tank_Mode)
-      have += bb_.countDone(BWAPI::UnitTypes::Terran_Siege_Tank_Siege_Mode);
+    if (raceStrategy_)
+      have += raceStrategy_->countEquivalentUnits(bb_, it->first, false);
     if (have < it->second) return false;
   }
   const BWAPI::TechType rt = type.requiredTech();
@@ -1560,64 +1548,36 @@ bool Runtime::prereqsMet(BWAPI::UnitType type)
 
 bool Runtime::hasProducerFor(BWAPI::UnitType type)
 {
+  if (raceStrategy_ && raceStrategy_->isSpecialTrainType(type))
+    return raceStrategy_->hasIdleSpecialProducer(*this, type);
   const BWAPI::UnitType producer = type.whatBuilds().first;
   if (!producer.isValid() || producer == BWAPI::UnitTypes::Unknown || producer == BWAPI::UnitTypes::None) return false;
-  if (producer == BWAPI::UnitTypes::Zerg_Larva) return bb_.countAll(producer) > 0;
   return bb_.countDone(producer) > 0;
 }
 
 // True if at least one completed producer of `type` is currently idle (not training / constructing).
-// Supports Terran/Protoss factories, Zerg Larva, Zerg unit morphs (Lurker/Guardian/Devourer),
-// and Protoss Archon/Dark Archon merges (requires 2 idle templars).
+// Delegates race-specific training (Zerg Larva/morphs, Protoss Archon merges) to raceStrategy_.
 bool Runtime::hasIdleProducerFor(BWAPI::UnitType type)
 {
+  if (raceStrategy_ && raceStrategy_->isSpecialTrainType(type))
+    return raceStrategy_->hasIdleSpecialProducer(*this, type);
   const std::pair<BWAPI::UnitType, int> wb = type.whatBuilds();
   const BWAPI::UnitType producer = wb.first;
   const int needCount = wb.second > 0 ? wb.second : 1;
   if (!producer.isValid() || producer == BWAPI::UnitTypes::Unknown || producer == BWAPI::UnitTypes::None) return false;
-  if (producer == BWAPI::UnitTypes::Zerg_Larva) return bb_.countAll(producer) > 0;
   if (bb_.countDone(producer) < needCount) return false;
   BWAPI::Player self = BWAPI::Broodwar->self();
   if (!self) return false;
-  const bool isArchonMerge = (type == BWAPI::UnitTypes::Protoss_Archon || type == BWAPI::UnitTypes::Protoss_Dark_Archon);
-  const bool isZergUnitMorph = (type == BWAPI::UnitTypes::Zerg_Lurker ||
-                                type == BWAPI::UnitTypes::Zerg_Guardian ||
-                                type == BWAPI::UnitTypes::Zerg_Devourer);
   int ready = 0;
   for (auto& u : self->getUnits())
   {
     if (!u || !u->exists()) continue;
     if (u->getType() != producer || !u->isCompleted()) continue;
-    if (isArchonMerge)
-    {
-      const BWAPI::Order ord = u->getOrder();
-      if (ord == BWAPI::Orders::ArchonWarp || ord == BWAPI::Orders::DarkArchonMeld) continue;
-      ++ready;
-    }
-    else if (isZergUnitMorph)
-    {
-      if (!u->isMorphing()) ++ready;
-    }
-    else
-    {
-      if (!u->isTraining() && !u->isConstructing()) ++ready;
-    }
+    if (!u->isTraining() && !u->isConstructing()) ++ready;
     if (ready >= needCount) return true;
   }
   return false;
 }
-
-namespace
-{
-bool isZergBuildingMorphType(BWAPI::UnitType type)
-{
-  return type == BWAPI::UnitTypes::Zerg_Lair ||
-         type == BWAPI::UnitTypes::Zerg_Hive ||
-         type == BWAPI::UnitTypes::Zerg_Sunken_Colony ||
-         type == BWAPI::UnitTypes::Zerg_Spore_Colony ||
-         type == BWAPI::UnitTypes::Zerg_Greater_Spire;
-}
-}  // namespace
 
 bool Runtime::canBuildStructure(BWAPI::UnitType type)
 {
@@ -1625,37 +1585,8 @@ bool Runtime::canBuildStructure(BWAPI::UnitType type)
   if (!type.isBuilding()) return false;
   BWAPI::Player self = BWAPI::Broodwar->self();
   if (!self) return false;
-  if (type.isAddon())
-  {
-    const BWAPI::UnitType parent = type.whatBuilds().first;
-    if (!parent.isValid() || bb_.countDone(parent) <= 0) return false;
-    bool hasFreeParent = false;
-    for (auto& u : self->getUnits())
-    {
-      if (u && u->exists() && u->getType() == parent && u->isCompleted() && !u->getAddon())
-      {
-        hasFreeParent = true;
-        break;
-      }
-    }
-    return hasFreeParent && prereqsMet(type);
-  }
-  if (isZergBuildingMorphType(type))
-  {
-    const BWAPI::UnitType parent = type.whatBuilds().first;
-    if (!parent.isValid()) return false;
-    bool hasFreeParent = false;
-    for (auto& u : self->getUnits())
-    {
-      if (u && u->exists() && u->getType() == parent && u->isCompleted() &&
-          !u->isMorphing() && !u->isResearching() && !u->isUpgrading())
-      {
-        hasFreeParent = true;
-        break;
-      }
-    }
-    return hasFreeParent && prereqsMet(type);
-  }
+  if (raceStrategy_ && raceStrategy_->isSpecialBuildType(type))
+    return raceStrategy_->canBuildSpecial(*this, type) && prereqsMet(type);
   const BWAPI::UnitType worker = self->getRace().getWorker();
   if (type.whatBuilds().first != worker) return false;
   if (bb_.countDone(worker) <= 0) return false;
@@ -2016,9 +1947,9 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
     const BWAPI::UnitType provider = self->getRace().getSupplyProvider();
     if (!provider.isValid() || provider == BWAPI::UnitTypes::Unknown) return false;
     if (static_cast<double>(bb_.supplyLeft) > buffer) return false;
-    const int total = countOwn(provider, true);
-    const int done = countOwn(provider, false);
-    if (total > done) return false;  // supply provider already in progress
+    const int inProgress = countOwn(provider, true) - countOwn(provider, false);
+    const int maxInProgress = raceStrategy_ ? raceStrategy_->maxConcurrentSupplyProviders(*this) : 1;
+    if (inProgress >= maxInProgress) return false;
     out = Demand();
     out.unit = provider;
     out.placement = BuildPlacement::NearBase;
@@ -2040,6 +1971,7 @@ bool Runtime::evalLeaf(const Json& n, Demand& out)
   {
     // Leave a 0.5s (12 frames) breathing gap between worker trains so production / reserves stay responsive.
     if (bb_.frame - lastWorkerTrainFrame_ < 12) return false;
+    if (raceStrategy_ && !raceStrategy_->allowWorkerTrain(*this)) return false;
     double target = evalExpr(n.get("target"), 0.0);
     // target <= 0 enables dynamic base-saturation mode: 2 workers per live mineral patch +
     // 3 workers per geyser around all own completed bases (also caps oversaturated fixed targets).

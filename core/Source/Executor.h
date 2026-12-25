@@ -31,7 +31,5 @@ private:
   int nextActionFrame_[ChCount];
   int nextOrderFrame_;
   std::string lastOrderKey_;
-  std::map<int, int> resumeTriedFrame_;  // building id -> last frame we sent a worker to resume it
-  std::map<int, int> repairTriedFrame_;  // building id -> last frame we sent a worker to repair it
 };
 }  // namespace murphy

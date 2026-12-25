@@ -448,6 +448,11 @@ exec.tick():
   - **动态基地饱和农民数**：`sample()` 实时统计己方已完成基地周边有效水晶数（`localMineralPatches`）与气矿数（`localGeysers`），计算 `optimalWorkers = min(66, 2*水晶 + 3*气矿)` 并写入 `state.json`；`trainWorker.target <= 0` 时自动采用 `optimalWorkers`（正数目标也会以此为上限防过饱和），`plans/coop_terran.json` 已切换为 `target: 0`。
   - **开局 4 农民散开采矿与均衡分流**：`manageWorkers()` 统计每粒水晶已分配农民数并按「低负载优先、再按距离」分配且循环内立即递增计数，开局第 0 帧 4 个农民立即分散至 4 粒不同水晶，后续补农民平滑填满至每矿 2 农。
   - **雷达站（Comsat）与自动撒雷达（`Scanner_Sweep`）**：`plans/coop_terran.json` 在学院完工后补第 1 座 `Terran_Comsat_Station`，二矿完工后补第 2 座；附属建筑因母建筑忙于训兵时缩短重试间隔至 6 帧（避开被 12 帧训农民抢占），遇 `Unbuildable_Location` 走冷却防止堵通道；`manageSpecialUnits` 发现部队 14 格或基地 16 格内存在未显形隐身/潜地单位且雷达能量 ≥ 50 时自动施放 `Scanner_Sweep`（4 秒全局节流）。
+- 三族策略工厂重构（`IRaceStrategy` + `RaceStrategyFactory`，2026-12-25 第二十三轮）：
+  - 新增 `IRaceStrategy.h`、`RaceStrategyFactory.h/.cpp`（`createStrategyFromRace("terran"|"zerg"|"protoss" / BWAPI::Race)`）与公共选址工具 `PlacementUtil.h`，`Runtime::onStart()` 按己方种族一次性实例化策略对象；`Runtime` 与 `Executor` 剥离全部种族 `if/else` 分支。
+  - **`TerranStrategy.h/.cpp`**：无损承接人族 SimCity 集群选址、附属建筑建/快重试、残楼续建、自动维修、自动撒雷达、枪兵打针、坦克架起/收起、60 人口后双补给站并发。
+  - **`ZergStrategy.h/.cpp`**：菌毯感知紧凑选址（遍历全部己方基地/二本/三本）、幼虫防饥饿门控（`allowWorkerTrain`，防止工蜂永久抢死战斗兵）、36 人口后双领主并发、虫族建筑与单位 Morph、地刺自动潜地/起身、领主随军反隐与残血回撤。
+  - **`ProtossStrategy.h/.cpp`**：水晶电网感知选址（水晶塔优先开阔地并保持 5–7 格间距，耗电建筑围绕全部已完成水晶塔并检查 `hasPower`）、双圣堂合体（白球/黑球）、航母小飞机与金甲炮弹自动补充、OB 随军反隐、电兵心灵风暴（对 3+ 敌军集群自动释放）。
 - 聊天：`onSendText` 里 `reload`、`plan <name>` 为命令；其余文本与 `onReceiveText`（来自自己或盟友）解析为 `playerOrder`（60 秒过期）——ASCII 关键词 `attack/go`、`defend/come back`、`follow`、`hold/stop`、`assist/help`，以及 GBK 编码的中文关键词（进攻/回来/防守/跟我/停/协防）。
 - 日志：`bwapi-data/write/murphy.log`（plan loaded、mode/order 变更、playerOrder、game end、player left）；`bwapi-data/write/plan-errors.log`（缺失/解析失败/未知积木，按 key 去重）。
 - 部署：`bwapi-data/AI/Mph.StarCraft1.AIProject.dll`；方案 `bwapi-data/AI/plans/coop_terran.json`（来自 `plans/coop_terran.json`）；`bwapi-data/bwapi.ini` 的 `[ai] ai` 指向 `bwapi-data/AI/Mph.StarCraft1.AIProject.dll`（原值备份在 `bwapi-data/bwapi.ini.bak`）。
