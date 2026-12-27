@@ -8,6 +8,49 @@ namespace protossProduction
 {
 using namespace BWAPI::UnitTypes;
 
+// Independent timers let a raid coexist with a slow tank push. Refresh on
+// sightings, never on the historic peak or a single harmless passing flyer.
+inline void adapt(Runtime& rt)
+{
+  auto& s = rt.thuban_;
+  const auto& b = rt.bb();
+  int tanks = 0, vultures = 0, bio = 0, air = 0;
+  bool raid = false;
+  for (auto e : BWAPI::Broodwar->enemies())
+    if (e && !e->isDefeated())
+      for (auto u : e->getUnits())
+      {
+        if (!u || !u->exists() || !u->isVisible() || u->isHallucination() || !u->isCompleted()) continue;
+        const auto t = u->getType();
+        if (t == Terran_Siege_Tank_Tank_Mode || t == Terran_Siege_Tank_Siege_Mode) ++tanks;
+        if (t == Terran_Marine || t == Terran_Firebat || t == Terran_Medic) ++bio;
+        if (t == Terran_Vulture_Spider_Mine) s.minesUntil = b.frame + 60 * 24;
+        if (t == Terran_Vulture) ++vultures;
+        if (t == Terran_Vulture || t == Terran_Dropship || t == Zerg_Mutalisk || t == Protoss_Shuttle)
+          for (auto depot : b.ownDepotPos)
+            if (u->getDistance(depot) < 30 * 32) raid = true;
+        if (u->isFlying() && !t.isBuilding() &&
+            (t.groundWeapon() != BWAPI::WeaponTypes::None || t == Protoss_Carrier))
+          air += t.supplyRequired() / 2;
+      }
+  if (raid || vultures >= 4) s.raidUntil = b.frame + 25 * 24;
+  if (tanks >= 3) s.siegeUntil = b.frame + 40 * 24;
+  if (air >= 6) s.airUntil = b.frame + 35 * 24;
+  if (bio >= 8) s.bioUntil = b.frame + 30 * 24;
+  std::string response;
+  if (b.frame < s.raidUntil) response += " raid";
+  if (b.frame < s.siegeUntil) response += " siege";
+  if (b.frame < s.airUntil) response += " air";
+  if (b.frame < s.bioUntil) response += " infantry";
+  if (b.frame < s.minesUntil) response += " mines";
+  if (response != s.response)
+  {
+    s.response = response;
+    rt.logLine("Thuban: response" + (response.empty() ? " balanced" : response) +
+        " at t=" + std::to_string(int(b.seconds)));
+  }
+}
+
 inline void train(DemandSet& ds, BWAPI::UnitType type)
 {
   auto& d = ds.slots[ChTrain];
@@ -23,6 +66,9 @@ inline void train(DemandSet& ds, BWAPI::UnitType type)
 inline void schedule(Runtime& rt, DemandSet& ds)
 {
   const auto& b = rt.bb();
+  const auto& s = rt.thuban_;
+  const int detectors = b.frame < s.minesUntil || b.frame < s.siegeUntil ? 3 :
+                        (!rt.enemyBaseConfirmed_ || !s.lostSites.empty() || b.frame < s.raidUntil ? 2 : 1);
   const int corsairs = b.countAll(Protoss_Corsair);
   const int airGoal = b.enemyHasZerg && b.recentMutalisks ? std::min(12, std::max(8, 6 + b.recentMutalisks / 2)) : 0;
   const bool drop = b.countDone(Protoss_Nexus) >= 2 && b.countDone(Protoss_Observer) &&
@@ -30,6 +76,16 @@ inline void schedule(Runtime& rt, DemandSet& ds)
   BWAPI::UnitType next = None;
   if (corsairs < airGoal && rt.hasIdleProducerFor(Protoss_Corsair) && rt.prereqsMet(Protoss_Corsair))
     next = Protoss_Corsair;
+  else if (b.countAll(Protoss_Observer) < detectors &&
+           rt.hasIdleProducerFor(Protoss_Observer) && rt.prereqsMet(Protoss_Observer))
+    next = Protoss_Observer;
+  else if (b.frame < s.airUntil && b.countAll(Protoss_Dragoon) < 8 &&
+           rt.hasIdleProducerFor(Protoss_Dragoon) && rt.prereqsMet(Protoss_Dragoon))
+    next = Protoss_Dragoon;
+  else if (b.frame < s.bioUntil && b.hasTech(BWAPI::TechTypes::Psionic_Storm) &&
+           b.countAll(Protoss_High_Templar) < 4 && b.countDone(Protoss_Dragoon) >= 4 &&
+           rt.hasIdleProducerFor(Protoss_High_Templar) && rt.prereqsMet(Protoss_High_Templar))
+    next = Protoss_High_Templar;
   else if (drop && rt.hasIdleProducerFor(Protoss_Reaver) && rt.prereqsMet(Protoss_Reaver))
     next = Protoss_Reaver;
   if (next == None || b.supplyLeft < next.supplyRequired() * 0.5) return;
@@ -130,7 +186,7 @@ inline void scale(Runtime& rt, DemandSet& ds)
   if (tier == 0) s.gateTarget = 0;
   if (done < 5 || !b.workers) return;
   updateFleet(rt, minerals, gas);
-  const bool fleet = s.fleet && b.frame >= s.heavyAAUntil && b.threatLevel < 3 &&
+  const bool fleet = s.fleet && b.frame >= s.heavyAAUntil && b.frame >= s.airUntil && b.threatLevel < 3 &&
                      b.countDone(Protoss_Nexus) >= 2 && b.armySupply >= 30;
   const auto queued = ds.slots[ChTrain].unit;
   if (fleet && b.countDone(Protoss_Fleet_Beacon) && b.countAll(Protoss_Carrier) < 6 &&
@@ -175,8 +231,29 @@ inline void balanceGround(Runtime& rt, DemandSet& ds)
   const bool lowGas = b.minerals >= 400 && b.minerals > 3 * b.gas;
   const int dragoons = b.countAll(Protoss_Dragoon);
   const int zealots = b.countAll(Protoss_Zealot);
+  const auto& s = rt.thuban_;
+  const bool antiAir = b.frame < s.airUntil;
+  const bool siege = b.frame < s.siegeUntil && b.hasUpgrade(BWAPI::UpgradeTypes::Leg_Enhancements);
+  const bool ranged = antiAir || (!siege && b.frame < s.raidUntil);
+  // Rebalance only the next Gateway order. Never cancel a unit or spend
+  // the gas already earmarked for detection, splash damage or spell tech.
+  if (gasGoal == None && (queued == Protoss_Zealot || queued == Protoss_Dragoon) &&
+      b.supplyLeft >= 2 && rt.hasIdleProducerFor(Protoss_Zealot))
+  {
+    if (ranged && dragoons < std::max(6, zealots * (antiAir ? 3 : 2)) &&
+        b.minerals >= 125 && b.gas >= reserve + 50 && rt.prereqsMet(Protoss_Dragoon))
+    {
+      train(ds, Protoss_Dragoon);
+      return;
+    }
+    if (!antiAir && siege && dragoons >= 5 && zealots < dragoons && b.minerals >= 100)
+    {
+      train(ds, Protoss_Zealot);
+      return;
+    }
+  }
   // Keep a ranged core. Aim for 3:2 on mineral-heavy maps, 1:1 against Mutalisks.
-  const int target = b.recentMutalisks ? dragoons : (3 * dragoons + 1) / 2;
+  const int target = ranged ? dragoons / 2 : b.recentMutalisks ? dragoons : (3 * dragoons + 1) / 2;
   const bool rebalance = lowGas && dragoons >= 4 && zealots < target &&
                          (!ds.filled[ChTrain] || queued == Protoss_Dragoon);
   if ((waiting || rebalance) && b.minerals >= 100 && b.supplyLeft >= 2 &&

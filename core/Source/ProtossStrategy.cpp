@@ -992,8 +992,68 @@ void ProtossStrategy::microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int 
     post(p, true);
     if (!covered.empty()) break;
   }
-  post(escort, false);
+  const bool searching = rt.thuban_.active && !rt.enemyBaseConfirmed_;
+  // Leave a detector with troops in contact. In peacetime even the first
+  // Observer can finish the Probe scouts' route without moving the army.
+  if (searching && (observers.size() > 1 || (hidden.empty() && b.frame >= b.homeAlertUntil)))
+  {
+    std::vector<BWAPI::Position> sites;
+    for (auto start : b.allStartLocations)
+    {
+      if (!start.isValid() || start.getDistance(b.selfBase) < 12 ||
+          (b.allyBase.isValid() && start.getDistance(b.allyBase) < 12)) continue;
+      const auto p = baseCenter(start);
+      if (!BWAPI::Broodwar->isExplored(p.x / 32, p.y / 32)) sites.push_back(p);
+    }
+    // A relocated or lifted base may leave every starting tile empty.
+    if (sites.empty())
+      for (const auto& m : b.mineralSpots)
+        if (m.pos.isValid() && !BWAPI::Broodwar->isExplored(m.tile)) sites.push_back(m.pos);
+    const size_t keep = (b.frame < b.homeAlertUntil || observers.size() >= 3) ? 1 : 0;
+    for (int i = 0; i < 2 && observers.size() > keep; ++i)
+    {
+      BWAPI::Position goal = BWAPI::Positions::None;
+      int best = 1000000;
+      for (auto p : sites)
+      {
+        if (std::any_of(covered.begin(), covered.end(), [&](BWAPI::Position c) { return c.getDistance(p) < 13 * 32; }) ||
+            std::any_of(threats.begin(), threats.end(), [&](const AirThreat& t) {
+              return t.detector && p.getDistance(t.pos) <= t.reach;
+            })) continue;
+        for (auto ob : observers)
+        {
+          const auto old = ob->getOrderTargetPosition();
+          const int cost = ob->getDistance(p) - (old.isValid() && old.getDistance(p) < 3 * 32 ? 10000 : 0);
+          if (cost < best) { best = cost; goal = p; }
+        }
+      }
+      if (!goal.isValid()) break;
+      post(goal, false);
+    }
+  }
+  auto screen = escort;
+  if (rt.thuban_.active && b.enemyHasTerran && escort.isValid() && !rt.strikeSquadIds_.empty() &&
+      rt.strikePhase_ != StrikePhase::Retreat && rt.enemyBaseConfirmed_)
+  {
+    // Lead the actual vanguard to reveal mines, including around a bend.
+    BWAPI::Unit front = nullptr;
+    const auto target = baseCenter(b.enemyBase);
+    for (auto u : b.combatUnits)
+      if (u && u->exists() && !u->isFlying() && !u->isLoaded() && rt.strikeSquadIds_.count(u->getID()) &&
+          u->getDistance(escort) < 16 * 32 && (!front || u->getDistance(target) < front->getDistance(target))) front = u;
+    if (front)
+    {
+      const auto next = front->getOrderTargetPosition();
+      screen = front->getPosition();
+      if (next.isValid() && front->getDistance(next) > 4 * 32)
+        screen += (next - screen) * (3 * 32) / int(next.getDistance(screen));
+    }
+  }
+  post(screen, false);
+  if (screen != escort && covered.empty()) post(escort, false);
   for (const auto& p : hidden) post(p, true);
+  for (const auto& site : rt.thuban_.lostSites)
+    if (frame >= site.second && b.frame >= b.homeAlertUntil) post(baseCenter(site.first), false);
   if (observers.empty()) return;
 
   const auto enemy = b.enemyBase.isValid() ? baseCenter(b.enemyBase) :

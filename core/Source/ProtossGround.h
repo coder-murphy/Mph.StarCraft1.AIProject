@@ -76,7 +76,8 @@ inline void focusFire(Runtime& rt)
     if (frame - u->getLastCommandFrame() < 8 &&
         u->getLastCommand().getType() == BWAPI::UnitCommandTypes::Move) continue;
     const auto old = u->getOrderTarget();
-    if (old && old->exists() && !old->isStasised() && u->isInWeaponRange(old) && groundThreat(old)) continue;
+    if (old && old->exists() && !old->isStasised() && u->isInWeaponRange(old) && groundThreat(old) &&
+        frame >= rt.thuban_.minesUntil) continue;
     Unit best = nullptr;
     int score = 100000;
     for (auto target : targets)
@@ -86,6 +87,7 @@ inline void focusFire(Runtime& rt)
       if (health <= 0) continue;
       const auto type = target->getType();
       const int value = health + u->getDistance(target) / 4 -
+          (type == Terran_Vulture_Spider_Mine ? 400 : 0) -
           ((target->isSieged() || type == Protoss_Reaver || type == Protoss_High_Templar ||
             type == Zerg_Lurker || type == Zerg_Defiler) ? 150 : 0);
       if (value < score) { score = value; best = target; }
@@ -153,6 +155,38 @@ struct Post
   int nearest = 22 * 32 + 1;
 };
 
+// The closest expansion can be a rear base. Keep a screen at the other
+// mineral lines too, facing the map until scouts establish a real bearing.
+inline double screenExpansions(Runtime& rt, Force& army, double budget, Position guard)
+{
+  const auto& b = rt.bb();
+  if (!rt.thuban_.active || b.ownDepotPos.size() < 2) return 0;
+  const Position main = placement::baseCenter(b.selfBase);
+  const Position bearing = rt.enemyBaseConfirmed_ ? placement::baseCenter(b.enemyBase) :
+      Position(BWAPI::Broodwar->mapWidth() * 16, BWAPI::Broodwar->mapHeight() * 16);
+  double held = 0;
+  auto depots = b.ownDepotPos;
+  std::sort(depots.begin(), depots.end(), [&](Position x, Position y) {
+    return x.getDistance(main) > y.getDistance(main);
+  });
+  for (auto depot : depots)
+  {
+    if (depot.getDistance(main) < 6 * 32 || held + 2 > budget) continue;
+    const auto delta = bearing - depot;
+    Position goal = depot;
+    if (delta.getLength() > 6 * 32)
+    {
+      const auto p = depot + delta * (5 * 32) / int(delta.getLength());
+      if (rt.groundRoute_.direct(depot, p)) goal = p;
+    }
+    if (guard.isValid() && guard.getDistance(depot) < 9 * 32) goal = guard;
+    auto group = takeGuard(rt, army, goal, std::min(4.0, budget - held));
+    for (auto u : group) held += u->getType().supplyRequired() * 0.5;
+    rally(rt, group, goal, false);
+  }
+  return held;
+}
+
 inline void defend(Runtime& rt, Force& army, Position guard)
 {
   const auto& b = rt.bb();
@@ -172,7 +206,7 @@ inline void defend(Runtime& rt, Force& army, Position guard)
         return u->getDistance(a.depot) < u->getDistance(c.depot);
       });
       const int d = u->getDistance(post.depot);
-      if (d > (t.isBuilding() ? 10 : 22) * 32) continue;
+      if (d > (t.isBuilding() ? 10 : b.frame < rt.thuban_.raidUntil ? 30 : 22) * 32) continue;
       post.pressure += std::max(1.0, t.supplyRequired() * 0.5) * (d < 9 * 32 ? 2 : 1);
       if (d < post.nearest)
       {
@@ -194,6 +228,7 @@ inline void defend(Runtime& rt, Force& army, Position guard)
   {
     if (posts.size() > 1 && b.armySupply >= 8)
       rally(rt, takeGuard(rt, army, main, std::min(8.0, b.armySupply / 4)), main, false);
+    screenExpansions(rt, army, b.armySupply / 3, guard);
     rally(rt, army, guard.isValid() ? guard : main, false);
     return;
   }
@@ -222,12 +257,15 @@ inline double stationGuards(Runtime& rt, Force& field, Position guard)
         quota = b.recentMutalisks || !b.countDone(Protoss_Observer) ? 8 : (line.finishedCannons >= 6 ? 4 : 6);
     }
   }
+  if (expanded && b.frame < rt.thuban_.raidUntil)
+    quota = std::max(quota, std::min(16.0, b.armySupply * 0.35));
   const double rearQuota = expanded && quota <= 6 ? 2 : 4;
   auto rear = takeGuard(rt, field, main, rearQuota);
-  auto front = expanded ? takeGuard(rt, field, guard, quota - rearQuota) : Force{};
+  const double screened = screenExpansions(rt, field, quota - rearQuota, guard);
+  auto front = expanded ? takeGuard(rt, field, guard, quota - rearQuota - screened) : Force{};
   rally(rt, rear, main, false);
   rally(rt, front, guard, false);
-  double held = 0;
+  double held = screened;
   for (const auto* group : {&rear, &front})
     for (Unit u : *group) held += u->getType().supplyRequired() * 0.5;
   return held;
@@ -322,6 +360,72 @@ inline Position escapeStep(Position from, Position cover, const Force& threats)
     if (score > bestScore) { bestScore = score; best = p; }
   }
   return best;
+}
+
+// Use short side steps, not another global attack order. An exposed tank
+// is a flank opportunity only with a clear route and a detector nearby.
+inline void counterMech(Runtime& rt, int frame)
+{
+  auto& s = rt.thuban_;
+  for (auto it = s.maneuverUntil.begin(); it != s.maneuverUntil.end(); )
+    if (frame >= it->second) it = s.maneuverUntil.erase(it); else ++it;
+  if (!s.active || rt.strikePhase_ == StrikePhase::Retreat ||
+      (frame >= s.siegeUntil && frame >= s.raidUntil && frame >= s.minesUntil)) return;
+  Force tanks, mines, cars, detectors;
+  for (auto e : BWAPI::Broodwar->enemies())
+    if (e && !e->isDefeated())
+      for (auto u : e->getUnits())
+      {
+        if (!u || !u->exists() || !u->isDetected() || u->isStasised() || !u->getPosition().isValid()) continue;
+        const auto t = u->getType();
+        if (t == Terran_Siege_Tank_Siege_Mode) tanks.push_back(u);
+        if (t == Terran_Vulture_Spider_Mine) mines.push_back(u);
+        if (t == Terran_Vulture) cars.push_back(u);
+      }
+  if (tanks.empty() && cars.empty() && mines.empty()) return;
+  for (auto u : BWAPI::Broodwar->self()->getUnits())
+    if (u && u->exists() && u->isCompleted() && u->getType() == Protoss_Observer) detectors.push_back(u);
+  auto nearest = [](Unit u, const Force& group, int limit) {
+    Unit result = nullptr;
+    for (auto e : group)
+      if (u->getDistance(e) < limit) { result = e; limit = u->getDistance(e); }
+    return result;
+  };
+  const bool speed = rt.bb().hasUpgrade(BWAPI::UpgradeTypes::Leg_Enhancements);
+  int sent = 0;
+  for (auto u : rt.bb().combatUnits)
+  {
+    if (!u || !u->exists() || u->isLoaded() || u->isStasised() || u->isStartingAttack() || u->isAttackFrame() ||
+        s.maneuverUntil.count(u->getID()) || rt.disengageUntil_.count(u->getID())) continue;
+    Position goal = BWAPI::Positions::None;
+    const auto p = u->getPosition();
+    if (u->getType() == Protoss_Dragoon && u->getGroundWeaponCooldown() > 10)
+    {
+      // Spend the reload backing off a rushing mine or close Vulture.
+      Unit e = nearest(u, mines, 4 * 32);
+      if (!e && !nearest(u, tanks, 12 * 32)) e = nearest(u, cars, 4 * 32);
+      if (!e) continue;
+      const auto away = p - e->getPosition();
+      if (away.getLength() > 1) goal = p + away * 42 / int(away.getLength());
+    }
+    else if (speed && u->getType() == Protoss_Zealot && rt.strikeSquadIds_.count(u->getID()))
+    {
+      Unit tank = nearest(u, tanks, 11 * 32);
+      if (!tank || u->getDistance(tank) < 5 * 32 || !nearest(tank, detectors, 9 * 32) ||
+          nearest(u, mines, 8 * 32) || nearest(tank, mines, 7 * 32)) continue;
+      const auto delta = tank->getPosition() - p;
+      const int side = (u->getID() & 1) ? 1 : -1;
+      goal = p + delta * 2 / 3 + Position(-delta.y, delta.x) * (side * 80) / int(delta.getLength());
+      if (!goal.isValid() || !rt.groundRoute_.direct(goal, tank->getPosition())) continue;
+    }
+    if (!goal.isValid() || !rt.groundRoute_.direct(p, goal) || !rt.allowAction(ApmPriority::Micro)) continue;
+    if (u->move(goal))
+    {
+      rt.commitAction();
+      s.maneuverUntil[u->getID()] = frame + (u->getType() == Protoss_Zealot ? 32 : 8);
+      if (++sent >= 4) break;
+    }
+  }
 }
 
 inline void disengage(Runtime& rt)

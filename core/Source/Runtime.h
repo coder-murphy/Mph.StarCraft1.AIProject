@@ -348,6 +348,19 @@ public:
   struct ThubanState
   {
     bool active = false, fleet = false;
+    int raidUntil = 0, siegeUntil = 0, airUntil = 0, bioUntil = 0, minesUntil = 0;
+    std::string response;
+    std::map<int, int> maneuverUntil;
+    int regroupUntil = 0;
+    // A dead builder makes the whole mineral line suspect, including
+    // slightly different placements found by the next site search.
+    std::map<BWAPI::TilePosition, int> lostSites;
+    bool unsafeSite(BWAPI::TilePosition tile) const
+    {
+      for (const auto& site : lostSites)
+        if (site.first.getDistance(tile) < 9) return true;
+      return false;
+    }
     int heavyAAUntil = 0;
     int gateTarget = 0, pressureSince = -1;
     int nextDropCheck = 0;
@@ -382,6 +395,11 @@ public:
   int scoutCountDispatched_;
   BWAPI::TilePosition confirmedEnemyBase_;
   bool enemyBaseConfirmed_;
+  bool holdThubanAttack() const
+  {
+    return thuban_.active && bb_.playerOrder == "none" &&
+           (!enemyBaseConfirmed_ || bb_.frame < thuban_.regroupUntil || bb_.frame < bb_.homeAlertUntil);
+  }
 
   // Anti-contention: workers already dispatched to construct something. The structure does not
   // exist until the SCV/Probe arrives, so without this reservation every evaluation would send

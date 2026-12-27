@@ -1288,6 +1288,19 @@ void Runtime::sample()
       }
       b.optimalWorkers = (std::min)(62, mineralWant + gasWant);
     }
+    else if (thuban_.active)
+    {
+      // Match the per-base transfer targets. Pre-train only a small
+      // transfer group so unfinished bases don't starve the first wave.
+      int miners = (std::min)(inProgressDepots * 6, 12);
+      for (size_t i = 0; i < completedDepots.size(); ++i)
+      {
+        const bool main = b.selfBase.isValid() && tileDist(completedDepots[i], b.selfBase) <= 4;
+        miners += (std::min)(main ? 20 : 16, 2 * depotMinPatches[i]);
+      }
+      const int gas = 3 * (std::min)(ownedRefineries + pendingRefineries, b.localGeysers);
+      b.optimalWorkers = (std::min)(66, (std::min)(miners, 52) + gas);
+    }
     else
     {
       // Cap mineral-mining workers at 26 (13 mineral patches * 2) so workers do not eat into
@@ -1500,9 +1513,14 @@ void Runtime::sample()
               matched = stp;
             }
           }
-          confirmedEnemyBase_ = matched;
-          enemyBaseConfirmed_ = true;
-          logLine("scout: enemy base confirmed at (" + std::to_string(matched.x) + "," + std::to_string(matched.y) + ")");
+          // A lone forward turret or bunker is not the enemy base.
+          if (!thuban_.active || (!u->isFlying() &&
+              (t.isResourceDepot() || (bestD <= 12 && t.canProduce()))))
+          {
+            confirmedEnemyBase_ = matched;
+            enemyBaseConfirmed_ = true;
+            logLine("scout: enemy base confirmed at (" + std::to_string(matched.x) + "," + std::to_string(matched.y) + ")");
+          }
         }
       }
       if (isCombatType(t)) enemySupply += static_cast<double>(t.supplyRequired()) * 0.5;
@@ -1691,17 +1709,20 @@ void Runtime::sample()
       {
         const bool creepFail = (std::string(cancelReason) == "creep_detected") ||
                                footprintHasCreep(pb.tile, pb.type);
-        const int blacklistFrames = creepFail ? (24 * 60) : 240;
+        const bool lostProbe = thuban_.active && pb.type == BWAPI::UnitTypes::Protoss_Nexus &&
+                               pb.tile.isValid() && std::strcmp(cancelReason, "worker_dead") == 0;
+        if (lostProbe) thuban_.lostSites[pb.tile] = b.frame + 30 * 24;
+        const int blacklistFrames = creepFail ? (24 * 60) : (lostProbe ? 30 * 24 : 240);
         // Failed to start (e.g. creep or spot got occupied): blacklist & cool down.
         blockBuildAttempt(pb.label, pb.tile, b.frame, blacklistFrames);
-        if (creepFail) invalidateExpansionSites(b.frame);
+        if (creepFail || lostProbe) invalidateExpansionSites(b.frame);
         if (pb.tile.isValid())
           logLine("exec: construction of " + pb.type.getName() + " at (" +
                   std::to_string(pb.tile.x) + "," + std::to_string(pb.tile.y) +
                   ") was canceled (" + cancelReason +
                   ", bank=" + std::to_string(b.minerals) + "m/" + std::to_string(b.gas) + "g" +
                   " need=" + std::to_string(pb.type.mineralPrice()) + "m/" + std::to_string(pb.type.gasPrice()) + "g" +
-                  "), tile blacklisted for " + (creepFail ? "60s (creep)" : "10s"));
+                  "), tile blacklisted for " + (creepFail ? "60s (creep)" : (lostProbe ? "30s + recon" : "10s")));
       }
       pendingBuilds_.erase(pendingBuilds_.begin() + static_cast<std::ptrdiff_t>(i));
     }
@@ -1711,6 +1732,11 @@ void Runtime::sample()
   if (expandBuilderId_ >= 0)
   {
     BWAPI::Unit eb = BWAPI::Broodwar->getUnit(expandBuilderId_);
+    if (thuban_.active && expandBuilderTile_.isValid() && (!eb || !eb->exists()))
+    {
+      thuban_.lostSites[expandBuilderTile_] = b.frame + 30 * 24;
+      invalidateExpansionSites(b.frame);
+    }
     bool releaseExpand = (!eb || !eb->exists() || !eb->getType().isWorker()) ||
                          (b.frame > expandBuilderUntilFrame_) ||
                          (eb->isUnderAttack() && eb->getHitPoints() < 35);
@@ -1790,7 +1816,9 @@ void Runtime::sample()
       if (protoss && et.canAttack() && et.groundWeapon() == BWAPI::WeaponTypes::None &&
           et != BWAPI::UnitTypes::Protoss_Carrier && et != BWAPI::UnitTypes::Protoss_Reaver &&
           et != BWAPI::UnitTypes::Terran_Bunker) continue;
-      const int warningRadius = (protoss ? (et.isBuilding() ? 10 : 22) : 18) * 32;
+      const bool fastRaid = thuban_.active && (et == BWAPI::UnitTypes::Terran_Vulture ||
+          et == BWAPI::UnitTypes::Terran_Dropship || et == BWAPI::UnitTypes::Zerg_Mutalisk);
+      const int warningRadius = (protoss ? (et.isBuilding() ? 10 : fastRaid ? 30 : 22) : 18) * 32;
       const BWAPI::Position ep = eu->getPosition();
       if (!ep.isValid()) continue;
       if (!b.ownDepotPos.empty())
@@ -1833,6 +1861,17 @@ void Runtime::sample()
   b.threatLevel = tl;
 
   // ---- expansion candidate sites (cached ~7s) ----
+  for (auto it = thuban_.lostSites.begin(); it != thuban_.lostSites.end(); )
+  {
+    const BWAPI::Position center = tileCenterPos(it->first, 4, 3);
+    if (b.frame < it->second || !BWAPI::Broodwar->isVisible(center.x / 32, center.y / 32) ||
+        std::any_of(b.visibleEnemyPos.begin(), b.visibleEnemyPos.end(), [&](BWAPI::Position p) {
+          return p.isValid() && p.getDistance(center) <= 16 * 32;
+        })) { ++it; continue; }
+    logLine("Thuban: expansion rechecked at (" + std::to_string(it->first.x) + "," + std::to_string(it->first.y) + ")");
+    it = thuban_.lostSites.erase(it);
+    invalidateExpansionSites(b.frame);
+  }
   refreshExpansionSites();
 
   // ---- resolve any Random/Unknown participant races once scouted ----
@@ -2356,6 +2395,7 @@ void Runtime::refreshExpansionSites()
       }
     }
     if (!build.isValid()) return;
+    if (thuban_.active && thuban_.unsafeSite(build)) return;
     if (tileDist(build, mainBase) < 11.0) return;
     if (b.allyExists && b.allyBase.isValid() && tileDist(build, b.allyBase) < 10.0) return;
     if (b.enemyBase.isValid() && tileDist(build, b.enemyBase) < 14.0) return;
@@ -4389,7 +4429,8 @@ bool Runtime::runDecision(const Json& n, const std::string& path)
   }
   if (t == "setMode")
   {
-    const std::string& m = n.get("mode").asString();
+    std::string m = n.get("mode").asString();
+    if (m == "attack" && holdThubanAttack()) m = "develop";
     if (!m.empty() && m != bb_.mode)
     {
       bb_.mode = m;
@@ -4405,9 +4446,17 @@ bool Runtime::runDecision(const Json& n, const std::string& path)
   }
   if (t == "order")
   {
-    const std::string kind = n.get("kind").isString() ? n.get("kind").asString() : std::string("none");
-    const std::string target = n.get("target").isString() ? n.get("target").asString() : std::string();
-    const double minA = n.has("minArmySupply") ? evalExpr(n.get("minArmySupply"), 0.0) : 0.0;
+    std::string kind = n.get("kind").isString() ? n.get("kind").asString() : std::string("none");
+    std::string target = n.get("target").isString() ? n.get("target").asString() : std::string();
+    double minA = n.has("minArmySupply") ? evalExpr(n.get("minArmySupply"), 0.0) : 0.0;
+    if (kind == "attack" && holdThubanAttack())
+    {
+      if (!enemyBaseConfirmed_) logOnce("thuban:scout", "Thuban: screening bases until scouts locate the enemy");
+      bb_.mode = "develop";
+      kind = "defend";
+      target = "selfBase";
+      minA = 0;
+    }
     const bool changed = (kind != bb_.order.kind) || (target != bb_.order.target) ||
                          (std::fabs(minA - bb_.order.minArmySupply) > 0.001);
     bb_.order.kind = kind;
@@ -4918,7 +4967,7 @@ void Runtime::tickPlan()
   // The launch threshold must not recall a wave after its first casualty.
   // Home emergencies and explicit player orders still take precedence.
   if (thuban && previous.kind == "attack" && bb_.mode == "develop" && bb_.playerOrder == "none" &&
-      bb_.frame >= bb_.homeAlertUntil && !strikeSquadIds_.empty() && bb_.armySupply >= 20)
+      !holdThubanAttack() && !strikeSquadIds_.empty() && bb_.armySupply >= 20)
   {
     bb_.mode = "attack";
     bb_.order = previous;
@@ -4929,6 +4978,7 @@ void Runtime::tickPlan()
   arbiterGasReserve_ = 0;
   if (thuban)
   {
+    protossProduction::adapt(*this);
     protossProduction::schedule(*this, ds);
     if (priorityProduction_ == BWAPI::UnitTypes::None) protossArbiter::schedule(*this, ds);
     protossProduction::scale(*this, ds);

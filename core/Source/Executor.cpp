@@ -532,7 +532,10 @@ void Executor::tick(Runtime& rt)
   if (frame % 6 == 0 && self->getRace() == BWAPI::Races::Protoss)
     protossGround::disengage(rt);
   if (frame % 8 == 0 && self->getRace() == BWAPI::Races::Protoss)
+  {
+    protossGround::counterMech(rt, frame);
     protossGround::focusFire(rt);
+  }
 
   // Keep idle workers mining & evenly split across mineral patches (every 6 frames).
   if (frame % 12 == 0) manageOpeningScouts(rt);
@@ -1146,7 +1149,9 @@ void manageOpeningScouts(Runtime& rt)
       continue;
     }
 
-    if (!sc.returning && (rt.enemyBaseConfirmed_ || u->getHitPoints() <= 25 || sc.routeIdx >= sc.route.size()))
+    // A fresh Probe has 20 HP and 20 shields. HP alone always sent it home.
+    if (!sc.returning && (rt.enemyBaseConfirmed_ || u->getHitPoints() + u->getShields() <= 25 ||
+                          sc.routeIdx >= sc.route.size()))
       sc.returning = true;
 
     if (sc.returning)
@@ -1523,7 +1528,9 @@ void manageWorkers(Runtime& rt)
     ds.depot = depots[i];
     const BWAPI::TilePosition dtp = depots[i]->getTilePosition();
     ds.isMain = rt.bb().selfBase.isValid() && tileDist(dtp, rt.bb().selfBase) <= 4.0;
-    ds.underFire = false;
+    ds.underFire = rt.thuban_.active && (rt.thuban_.unsafeSite(dtp) ||
+        (frame < rt.bb().homeAlertUntil && rt.bb().homeAlertPos.isValid() &&
+         depots[i]->getDistance(rt.bb().homeAlertPos) <= 22 * 32));
     ds.mineralActive = true;
     const BWAPI::Position dpPx = depots[i]->getPosition();
     for (BWAPI::Player e : BWAPI::Broodwar->enemies())
@@ -2118,6 +2125,7 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
     const PlayerState& st = rt.bb();
     auto isExpandSiteContested = [&](const BWAPI::TilePosition& cand) -> bool
     {
+      if (rt.thuban_.active && rt.thuban_.unsafeSite(cand)) return true;
       const BWAPI::Position candCenter = tileToCenter(cand, type.tileWidth(), type.tileHeight());
       for (auto& ep : BWAPI::Broodwar->enemies())
       {
@@ -2696,6 +2704,8 @@ void issueBatchedCombatMove(Runtime& rt, const std::vector<BWAPI::Unit>& units, 
     if (!u || !u->exists() || u->isLoaded()) continue;
     const auto lock = rt.disengageUntil_.find(u->getID());
     if (lock != rt.disengageUntil_.end() && frame < lock->second) continue;
+    if (rt.thuban_.active && !forceMove && rt.strikePhase_ != StrikePhase::Retreat &&
+        rt.thuban_.maneuverUntil.count(u->getID())) continue;
     auto goal = target;
     bool move = forceMove, retry = false;
     const bool groundNav = !u->isFlying() && !u->isSieged() && !u->isBurrowed() &&
@@ -3091,7 +3101,8 @@ void issueArmyOrder(Runtime& rt, const Order& o)
   double stationed = 0;
   if (protoss)
   {
-    if ((kind == "defend" && o.target == "selfBase") || b.frame < b.homeAlertUntil)
+    const bool regroup = kind == "attack" && rt.holdThubanAttack();
+    if ((kind == "defend" && o.target == "selfBase") || b.frame < b.homeAlertUntil || regroup)
     {
       const double relief = protossGround::sendRelief(rt, army);
       rt.strikeSquadIds_.clear();
@@ -3273,6 +3284,21 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     const double launchThreshold = std::max(14.0, o.minArmySupply - (protoss ? stationed + templarSupply : 8.0));
     if (strikeUnits.empty() && reserveSupply + 1e-6 >= launchThreshold)
     {
+      if (rt.thuban_.active && rt.thuban_.regroupUntil && b.playerOrder == "none")
+      {
+        const auto core = computeCoreAnchor(reserveUnits, false);
+        const double enemy = localEnemyCombatSupply(core, 18 * 32);
+        double ready = localAllyCombatSupply(core, 18 * 32);
+        for (auto u : reserveUnits)
+          if (u->getDistance(core) <= 18 * 32) ready += u->getType().supplyRequired() * 0.5;
+        if (enemy >= 8 && enemy > ready * 1.1)
+        {
+          rt.thuban_.regroupUntil = frame + 3 * 24;
+          protossGround::defend(rt, reserveUnits, guardPos);
+          return;
+        }
+        rt.thuban_.regroupUntil = 0;
+      }
       std::set<int> keepHomeIds;
       if (!protoss && b.ownDepotPos.size() >= 2 && reserveSupply >= 22.0 && guardPos.isValid())
       {
@@ -3715,6 +3741,11 @@ void issueArmyOrder(Runtime& rt, const Order& o)
       {
         if (guardPos.isValid() && strikeCenter.getDistance(guardPos) <= 13.0 * 32.0)
         {
+          if (rt.thuban_.active)
+          {
+            rt.thuban_.regroupUntil = frame + 10 * 24;
+            protossGround::rally(rt, strikeUnits, guardPos, false);
+          }
           rt.strikeSquadIds_.clear();
           rt.strikePhase_ = StrikePhase::Idle;
           rt.elasticRetreatUntilFrame_ = 0;
