@@ -81,7 +81,8 @@ flowchart LR
 | `configurator/` | WPF + MaterialDesignThemes 5.4 桌面配置器（`net11.0-windows`）：选择客户端目录、部署 DLL 与方案、启动 Chaoslauncher、实时监控面板。 |
 | `tools/` | PowerShell 脚本：`build-core.ps1`、`deploy-core.ps1`、`start-editor.ps1`。 |
 | `docs/images/` | README 展示截图。 |
-| *(仅本地，已 gitignore)* | `Runtime/BWAPI/Release_Binary/`（官方 BWAPI 4.4.0 包）、`backup/`、`Versions/`、游戏资源、构建产物、`configurator/Assets/Background/*`。 |
+| `configurator/Assets/Hud/commands.png` | 态势窗图集，包含金色和灰色图标、三族按钮边框及分段进度条。 |
+| *(仅本地，已 gitignore)* | `Runtime/BWAPI/Release_Binary/`（官方 BWAPI 4.4.0 包）、`backup/`、`Versions/`、游戏客户端及 MPQ、构建产物、`configurator/Assets/Background/*`。 |
 
 ---
 
@@ -149,7 +150,7 @@ npm run dev
 
 ### 3. 构建 WPF 桌面配置器 (`configurator/`)
 
-要显示原版按钮、指令图标和分段进度条，首次构建前运行 `./tools/import-hud-icons.ps1`。脚本默认从项目上一级游戏目录读取 MPQ，使用客户端自带的 32 位 `Libs/SFmpq.dll`。其他安装位置可用 `-ClientDir` 和 `-Library` 指定。生成的 `configurator/Assets/Hud/commands.png` 仅嵌入本地构建，不提交到 Git。跳过导入时，队列使用通道图标。
+仓库已包含 `configurator/Assets/Hud/commands.png`。拉取代码后直接编译，配置器会把图集嵌入程序集，无需另行下载素材包或提取 MPQ。图集中的《星际争霸》原版美术归原权利人所有，不在项目的 MIT 许可范围内。
 
 ```powershell
 dotnet build configurator\ScAiConfigurator.csproj -c Release
@@ -163,7 +164,8 @@ configurator\bin\Release\net11.0-windows\ScAiConfigurator.exe
 
 - 部队和建筑沿用执行队列的原版图标与种族边框，右下角蓝色数字显示快照中的数量。悬停图标可查看中文简称、数量和完整单位名。
 - 攻防与科技按种族排列。未研究为灰色，已生效为金色，蓝框表示正在研究。攻防角标显示已生效的等级，升级完成后才会增加。悬停可查看当前等级和升级目标。
-- 新版图集同时包含 MPQ 中的金色和灰色调色盘。旧版 640 × 675 图集仍可用，配置器会自动转为灰度显示未研究项目。重新运行 `./tools/import-hud-icons.ps1` 并编译即可使用原版灰色调色盘。
+- 随仓库提供的 1280 × 675 图集包含原版金色和灰色调色盘。旧版 640 × 675 图集仍可用，配置器会自动转为灰度显示未研究项目。缺少图集时，队列使用通道图标。
+- 如需重新生成图集，可运行 `./tools/import-hud-icons.ps1` 后重新编译。脚本默认读取项目上一级游戏目录的 MPQ 和 32 位 `Libs/SFmpq.dll`，也可用 `-ClientDir` 和 `-Library` 指定其他路径。
 
 #### 战略复盘
 
