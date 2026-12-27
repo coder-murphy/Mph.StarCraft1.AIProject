@@ -338,7 +338,7 @@ public:
   int expandBuilderId_ = -1;
   BWAPI::TilePosition expandBuilderTile_ = BWAPI::TilePositions::None;
   int expandBuilderUntilFrame_ = 0;
-  int rescueProbeId_ = -1;  // Reserved for Shuttle pickup until unloaded.
+  int rescuePassengerId_ = -1;  // Reserved for Shuttle pickup until unloaded.
   struct DropTeam
   {
     int shuttle = -1, reaver = -1;
@@ -349,6 +349,7 @@ public:
   {
     bool active = false, fleet = false;
     int raidUntil = 0, siegeUntil = 0, airUntil = 0, bioUntil = 0, minesUntil = 0;
+    int swarmUntil = 0, wingRegroupUntil = 0;
     std::string response;
     std::map<int, int> maneuverUntil;
     int regroupUntil = 0;

@@ -692,7 +692,7 @@ void Runtime::resetRuntime()
   expandBuilderId_ = -1;
   expandBuilderTile_ = BWAPI::TilePositions::None;
   expandBuilderUntilFrame_ = 0;
-  rescueProbeId_ = -1;
+  rescuePassengerId_ = -1;
   drops_[0] = drops_[1] = {};
   thuban_ = {};
   arbiterGasReserve_ = 0;
@@ -4961,6 +4961,7 @@ void Runtime::tickPlan()
   const bool thuban = plan_.get("meta").get("name").asString() == "coop_protoss" &&
                       BWAPI::Broodwar->self() && BWAPI::Broodwar->self()->getRace() == BWAPI::Races::Protoss;
   thuban_.active = thuban;
+  if (thuban) groundRoute_.updateObstacles(pendingBuilds_);
   if (thuban) thuban_.support = profile_.get("support");
   const auto previous = bb_.order;
   runDecision(plan_.get("decision"), "d");

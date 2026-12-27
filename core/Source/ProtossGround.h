@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include "PlacementUtil.h"
 #include "ProtossDefense.h"
 
@@ -152,7 +153,7 @@ struct Post
   Position depot;
   Position goal;
   double pressure = 0;
-  int nearest = 22 * 32 + 1;
+  int nearest = 30 * 32 + 1;
 };
 
 // The closest expansion can be a rear base. Keep a screen at the other
@@ -166,12 +167,19 @@ inline double screenExpansions(Runtime& rt, Force& army, double budget, Position
       Position(BWAPI::Broodwar->mapWidth() * 16, BWAPI::Broodwar->mapHeight() * 16);
   double held = 0;
   auto depots = b.ownDepotPos;
+  depots.erase(std::remove_if(depots.begin(), depots.end(), [&](Position p) {
+    return p.getDistance(main) < 6 * 32;
+  }), depots.end());
+  int remaining = int(depots.size());
   std::sort(depots.begin(), depots.end(), [&](Position x, Position y) {
     return x.getDistance(main) > y.getDistance(main);
   });
   for (auto depot : depots)
   {
-    if (depot.getDistance(main) < 6 * 32 || held + 2 > budget) continue;
+    if (held + 2 > budget) break;
+    // Round up in two-supply pairs. Don't spend every slot at the first post.
+    const double share = 2 * std::ceil((budget - held) / (2 * remaining));
+    --remaining;
     const auto delta = bearing - depot;
     Position goal = depot;
     if (delta.getLength() > 6 * 32)
@@ -180,7 +188,7 @@ inline double screenExpansions(Runtime& rt, Force& army, double budget, Position
       if (rt.groundRoute_.direct(depot, p)) goal = p;
     }
     if (guard.isValid() && guard.getDistance(depot) < 9 * 32) goal = guard;
-    auto group = takeGuard(rt, army, goal, std::min(4.0, budget - held));
+    auto group = takeGuard(rt, army, goal, std::min(b.armySupply >= 44 ? 6.0 : 4.0, share));
     for (auto u : group) held += u->getType().supplyRequired() * 0.5;
     rally(rt, group, goal, false);
   }
@@ -259,6 +267,12 @@ inline double stationGuards(Runtime& rt, Force& field, Position guard)
   }
   if (expanded && b.frame < rt.thuban_.raidUntil)
     quota = std::max(quota, std::min(16.0, b.armySupply * 0.35));
+  // A fortified natural says nothing about a new third mineral line.
+  if (rt.thuban_.active && b.ownDepotPos.size() >= 3)
+  {
+    const double perSite = b.armySupply >= 44 ? 6 : b.armySupply >= 28 ? 4 : 2;
+    quota = std::max(quota, std::min(16.0, 4 + perSite * (b.ownDepotPos.size() - 1)));
+  }
   const double rearQuota = expanded && quota <= 6 ? 2 : 4;
   auto rear = takeGuard(rt, field, main, rearQuota);
   const double screened = screenExpansions(rt, field, quota - rearQuota, guard);

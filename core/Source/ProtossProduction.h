@@ -14,7 +14,7 @@ inline void adapt(Runtime& rt)
 {
   auto& s = rt.thuban_;
   const auto& b = rt.bb();
-  int tanks = 0, vultures = 0, bio = 0, air = 0;
+  int tanks = 0, vultures = 0, bio = 0, air = 0, swarm = 0;
   bool raid = false;
   for (auto e : BWAPI::Broodwar->enemies())
     if (e && !e->isDefeated())
@@ -24,6 +24,8 @@ inline void adapt(Runtime& rt)
         const auto t = u->getType();
         if (t == Terran_Siege_Tank_Tank_Mode || t == Terran_Siege_Tank_Siege_Mode) ++tanks;
         if (t == Terran_Marine || t == Terran_Firebat || t == Terran_Medic) ++bio;
+        if (t == Zerg_Hydralisk) swarm += 2;
+        if (t == Zerg_Zergling) ++swarm;
         if (t == Terran_Vulture_Spider_Mine) s.minesUntil = b.frame + 60 * 24;
         if (t == Terran_Vulture) ++vultures;
         if (t == Terran_Vulture || t == Terran_Dropship || t == Zerg_Mutalisk || t == Protoss_Shuttle)
@@ -36,11 +38,13 @@ inline void adapt(Runtime& rt)
   if (raid || vultures >= 4) s.raidUntil = b.frame + 25 * 24;
   if (tanks >= 3) s.siegeUntil = b.frame + 40 * 24;
   if (air >= 6) s.airUntil = b.frame + 35 * 24;
+  if (swarm >= 12) s.swarmUntil = b.frame + 30 * 24;
   if (bio >= 8) s.bioUntil = b.frame + 30 * 24;
   std::string response;
   if (b.frame < s.raidUntil) response += " raid";
   if (b.frame < s.siegeUntil) response += " siege";
   if (b.frame < s.airUntil) response += " air";
+  if (b.frame < s.swarmUntil) response += " swarm";
   if (b.frame < s.bioUntil) response += " infantry";
   if (b.frame < s.minesUntil) response += " mines";
   if (response != s.response)
@@ -71,19 +75,26 @@ inline void schedule(Runtime& rt, DemandSet& ds)
                         (!rt.enemyBaseConfirmed_ || !s.lostSites.empty() || b.frame < s.raidUntil ? 2 : 1);
   const int corsairs = b.countAll(Protoss_Corsair);
   const int airGoal = b.enemyHasZerg && b.recentMutalisks ? std::min(12, std::max(8, 6 + b.recentMutalisks / 2)) : 0;
+  const bool swarm = b.frame < s.swarmUntil;
   const bool drop = b.countDone(Protoss_Nexus) >= 2 && b.countDone(Protoss_Observer) &&
-                    b.countAll(Protoss_Shuttle) && !b.countAll(Protoss_Reaver);
+                    b.countAll(Protoss_Shuttle) && b.countAll(Protoss_Reaver) < (swarm ? 2 : 1);
   BWAPI::UnitType next = None;
   if (corsairs < airGoal && rt.hasIdleProducerFor(Protoss_Corsair) && rt.prereqsMet(Protoss_Corsair))
     next = Protoss_Corsair;
   else if (b.countAll(Protoss_Observer) < detectors &&
            rt.hasIdleProducerFor(Protoss_Observer) && rt.prereqsMet(Protoss_Observer))
     next = Protoss_Observer;
+  else if (swarm && b.countDone(Protoss_Dragoon) >= 4 && b.hasTech(BWAPI::TechTypes::Psionic_Storm) &&
+           b.countAll(Protoss_High_Templar) < 2 && rt.hasIdleProducerFor(Protoss_High_Templar) &&
+           rt.prereqsMet(Protoss_High_Templar))
+    next = Protoss_High_Templar;
+  else if (swarm && drop && rt.hasIdleProducerFor(Protoss_Reaver) && rt.prereqsMet(Protoss_Reaver))
+    next = Protoss_Reaver;
   else if (b.frame < s.airUntil && b.countAll(Protoss_Dragoon) < 8 &&
            rt.hasIdleProducerFor(Protoss_Dragoon) && rt.prereqsMet(Protoss_Dragoon))
     next = Protoss_Dragoon;
-  else if (b.frame < s.bioUntil && b.hasTech(BWAPI::TechTypes::Psionic_Storm) &&
-           b.countAll(Protoss_High_Templar) < 4 && b.countDone(Protoss_Dragoon) >= 4 &&
+  else if ((swarm || b.frame < s.bioUntil) && b.hasTech(BWAPI::TechTypes::Psionic_Storm) &&
+           b.countAll(Protoss_High_Templar) < (swarm ? 6 : 4) && b.countDone(Protoss_Dragoon) >= 4 &&
            rt.hasIdleProducerFor(Protoss_High_Templar) && rt.prereqsMet(Protoss_High_Templar))
     next = Protoss_High_Templar;
   else if (drop && rt.hasIdleProducerFor(Protoss_Reaver) && rt.prereqsMet(Protoss_Reaver))
@@ -240,6 +251,12 @@ inline void balanceGround(Runtime& rt, DemandSet& ds)
   if (gasGoal == None && (queued == Protoss_Zealot || queued == Protoss_Dragoon) &&
       b.supplyLeft >= 2 && rt.hasIdleProducerFor(Protoss_Zealot))
   {
+    if (b.frame < s.swarmUntil && dragoons >= (antiAir ? 8 : 4) &&
+        zealots < (antiAir ? dragoons / 2 : dragoons) && b.minerals >= 100)
+    {
+      train(ds, Protoss_Zealot);
+      return;
+    }
     if (ranged && dragoons < std::max(6, zealots * (antiAir ? 3 : 2)) &&
         b.minerals >= 125 && b.gas >= reserve + 50 && rt.prereqsMet(Protoss_Dragoon))
     {

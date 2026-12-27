@@ -628,7 +628,7 @@ void manageEmergencyWorkerDefense(Runtime& rt)
 
   auto isReservedNonMilitia = [&](int wid) -> bool
   {
-    if (wid == rt.rescueProbeId_) return true;
+    if (wid == rt.rescuePassengerId_) return true;
     if (rt.expandBuilderId_ >= 0 && wid == rt.expandBuilderId_) return true;
     for (size_t i = 0; i < rt.pendingBuilds_.size(); ++i)
       if (rt.pendingBuilds_[i].workerId == wid) return true;
@@ -2421,6 +2421,7 @@ bool tryBuildStructure(Runtime& rt, const Demand& d)
     pb.startFrame = BWAPI::Broodwar->getFrameCount();
     pb.label = d.label;
     rt.pendingBuilds_.push_back(pb);
+    if (rt.thuban_.active) rt.groundRoute_.updateObstacles(rt.pendingBuilds_);
     if (d.placement == BuildPlacement::Expansion)
     {
       rt.expandBuilderId_ = worker->getID();
@@ -2722,22 +2723,20 @@ void issueBatchedCombatMove(Runtime& rt, const std::vector<BWAPI::Unit>& units, 
       // Break an unreachable AttackUnit lock even when our route runs
       // parallel to the river, with the bridge still ahead.
       if (locked && !rt.groundRoute_.direct(u->getPosition(), enemy->getPosition())) move = true;
-      if (!rt.groundRoute_.direct(u->getPosition(), target))
+      const bool detour = !rt.groundRoute_.clear(u->getPosition(), target);
+      retry = (detour || u->getDistance(target) > 5 * 32) && rt.groundRoute_.stalled(u, frame);
+      if (retry) move = true;
+      if (detour || (retry && rt.thuban_.active))
       {
-        retry = rt.groundRoute_.stalled(u, frame);
         const auto previous = (order == BWAPI::Orders::AttackMove || order == BWAPI::Orders::Move)
                               ? u->getOrderTargetPosition() : BWAPI::Positions::None;
         goal = rt.groundRoute_.waypoint(u->getPosition(), target, turns, previous, retry);
+        if (!goal.isValid()) continue;
         if (goal != target)
         {
-          if (retry || (order == BWAPI::Orders::Move && previous == goal)) move = true;
+          if (order == BWAPI::Orders::Move && previous == goal) move = true;
           if (std::find(turns.begin(), turns.end(), goal) == turns.end()) turns.push_back(goal);
         }
-      }
-      else if (u->getDistance(target) > 5 * 32 && rt.groundRoute_.stalled(u, frame))
-      {
-        retry = true;
-        move = true;
       }
     }
     if (!shouldIssueCombatMove(self, u, goal, move, goal != target, retry)) continue;
@@ -3041,6 +3040,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
   {
     BWAPI::Unit u = b.combatUnits[i];
     if (!u || !u->exists() || u->isLoaded()) continue;
+    if (u->getID() == rt.rescuePassengerId_) continue;
     if (rt.thuban_.active && u->getType() == BWAPI::UnitTypes::Protoss_High_Templar)
     {
       templarSupply += u->getType().supplyRequired() * 0.5;
@@ -3206,7 +3206,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     return best.isValid() ? best : fallback;
   };
 
-  auto computeCoreAnchor = [&](const std::vector<BWAPI::Unit>& units, bool preferHeavy) -> BWAPI::Position
+  auto computeCoreAnchor = [&](const std::vector<BWAPI::Unit>& units, bool preferHeavy, bool assembling = false) -> BWAPI::Position
   {
     std::vector<BWAPI::Unit> ground;
     ground.reserve(units.size());
@@ -3240,7 +3240,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
       double density = 0.0;
       for (size_t j = 0; j < ground.size(); ++j)
       {
-        if (ground[i]->getDistance(ground[j]) <= 16 * 32)
+        if (ground[i]->getDistance(ground[j]) <= (assembling ? 12 : 16) * 32)
           density += weightOf(ground[j]);
       }
       if (density > bestDensity)
@@ -3250,6 +3250,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
       }
     }
 
+    if (assembling) return bestU->getPosition();
     double sx = 0.0, sy = 0.0, sw = 0.0;
     for (size_t j = 0; j < ground.size(); ++j)
     {
@@ -3282,7 +3283,21 @@ void issueArmyOrder(Runtime& rt, const Order& o)
     // Thuban's rear-line Templars count towards armySupply but follow the
     // wave independently. Still require at least 14 supply in the vanguard.
     const double launchThreshold = std::max(14.0, o.minArmySupply - (protoss ? stationed + templarSupply : 8.0));
-    if (strikeUnits.empty() && reserveSupply + 1e-6 >= launchThreshold)
+    const bool formWave = rt.thuban_.active && b.playerOrder == "none";
+    std::set<int> keepHomeIds;
+    double assembled = reserveSupply;
+    if (formWave && strikeUnits.empty() && reserveSupply >= launchThreshold)
+    {
+      const auto anchor = computeCoreAnchor(reserveUnits, false, true);
+      for (auto u : reserveUnits)
+        if (u->getDistance(anchor) > 12 * 32 ||
+            (!u->isFlying() && u->getDistance(anchor) > 6 * 32 && !rt.groundRoute_.direct(u->getPosition(), anchor)))
+        {
+          keepHomeIds.insert(u->getID());
+          assembled -= u->getType().supplyRequired() * 0.5;
+        }
+    }
+    if (strikeUnits.empty() && assembled + 1e-6 >= launchThreshold)
     {
       if (rt.thuban_.active && rt.thuban_.regroupUntil && b.playerOrder == "none")
       {
@@ -3299,7 +3314,6 @@ void issueArmyOrder(Runtime& rt, const Order& o)
         }
         rt.thuban_.regroupUntil = 0;
       }
-      std::set<int> keepHomeIds;
       if (!protoss && b.ownDepotPos.size() >= 2 && reserveSupply >= 22.0 && guardPos.isValid())
       {
         int mannedGuardBunkers = 0;
@@ -3363,7 +3377,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
 
     // 2) Anti-trickle wave reinforcement: hold new units at natural/choke until a full wave forms
     //    (unless the strike group is still right beside the guard point).
-    if (!strikeUnits.empty() && !reserveUnits.empty())
+    if (!strikeUnits.empty() && !reserveUnits.empty() && (!formWave || keepHomeIds.empty()))
     {
       const double strikeDistFromGuard = strikeCenter.getDistance(guardPos);
       const double waveThreshold = protoss
@@ -3371,7 +3385,11 @@ void issueArmyOrder(Runtime& rt, const Order& o)
                                        : ((strikeDistFromGuard > 18.0 * 32.0)
                                               ? ((b.supplyUsed >= 190.0) ? 10.0 : 16.0)
                                               : ((b.supplyUsed >= 175.0) ? 8.0 : 12.0));
-      if (strikeDistFromGuard <= 16.0 * 32.0 || reserveSupply + 1e-6 >= waveThreshold)
+      double staged = 0;
+      if (formWave)
+        for (auto u : reserveUnits)
+          if (u->getDistance(guardPos) <= 10 * 32) staged += u->getType().supplyRequired() * 0.5;
+      if (formWave || strikeDistFromGuard <= 16.0 * 32.0 || reserveSupply + 1e-6 >= waveThreshold)
       {
         int keepTankId = -1;
         if (b.ownDepotPos.size() >= 2 && strikeDistFromGuard > 16.0 * 32.0 && guardPos.isValid())
@@ -3403,7 +3421,9 @@ void issueArmyOrder(Runtime& rt, const Order& o)
         for (size_t i = 0; i < reserveUnits.size(); ++i)
         {
           BWAPI::Unit ru = reserveUnits[i];
-          if (ru->getID() == keepTankId)
+          const bool waiting = formWave && ru->getDistance(strikeCenter) > 12 * 32 &&
+                               (staged < waveThreshold || ru->getDistance(guardPos) > 10 * 32);
+          if (waiting || ru->getID() == keepTankId)
           {
             keptReserve.push_back(ru);
             continue;
@@ -3416,7 +3436,7 @@ void issueArmyOrder(Runtime& rt, const Order& o)
         strikeSupply += added;
         reserveSupply = std::max(0.0, reserveSupply - added);
         strikeCenter = computeCoreAnchor(strikeUnits, !protoss);
-        if (strikeDistFromGuard > 16.0 * 32.0)
+        if (added > 0 && strikeDistFromGuard > 16.0 * 32.0)
         {
           rt.recordEvent("squad: reinforce wave (+" + std::to_string(static_cast<int>(added + 0.5)) +
                          " supply -> total " + std::to_string(static_cast<int>(strikeSupply + 0.5)) +

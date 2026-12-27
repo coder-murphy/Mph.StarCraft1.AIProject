@@ -104,6 +104,25 @@ bool productionFit(const Plot& site, const std::vector<Plot>& buildings, double&
   return true;
 }
 
+// Don't cap the walkable part of a production face already cut by a bank.
+bool pinchesBank(const Plot& producer, const Plot& neighbour, int mw, int mh)
+{
+  if (!producer.groundProducer() || neighbour.groundProducer()) return false;
+  if (producer.right == neighbour.left || producer.left == neighbour.right)
+  {
+    const int x = producer.right == neighbour.left ? producer.right : producer.left - 1;
+    for (int y = producer.top; y < producer.bottom; ++y)
+      if (!isTileFullyWalkable(x, y, mw, mh)) return true;
+  }
+  else
+  {
+    const int y = producer.bottom == neighbour.top ? producer.bottom : producer.top - 1;
+    for (int x = producer.left; x < producer.right; ++x)
+      if (!isTileFullyWalkable(x, y, mw, mh)) return true;
+  }
+  return false;
+}
+
 // Retain a staging area big enough for several units beside a production block.
 bool hasOutlet(const Plot& producer, const Plot& site, const std::vector<Plot>& buildings, int mw, int mh)
 {
@@ -139,7 +158,7 @@ class GroundRoutes
     Grid before;
     explicit Paths(int size) : width(size) {}
   };
-  Paths large_{4}, small_{3}; // 32px Dragoon/Reaver and 24px Zealot/Templar clearance.
+  Paths wide_{8}, large_{4}, small_{3}; // 64px staging lane, 32px Dragoon/Reaver, 24px Zealot/Templar.
   Grid after_;
   std::vector<int> queue_;
   int ox_, oy_;
@@ -210,7 +229,9 @@ class GroundRoutes
       // available for spawning must not lose its route to open ground.
       if (after_[i] == Before || (newBuilding && after_[i] == Open)) trapped = true;
     });
-    return !trapped && (hasExit || (!newBuilding && !hadExit));
+    // A formation needs one two-tile lane. Smaller footprints must
+    // still be able to escape from every available spawn.
+    return (!trapped || paths.width == wide_.width) && (hasExit || (!newBuilding && !hadExit));
   }
 
   void prepare(Paths& paths, const Grid& clearance, const Plot& depot, const std::vector<Plot>& buildings)
@@ -233,7 +254,7 @@ class GroundRoutes
 
   bool preserves(const Paths& paths, const Plot& site, const std::vector<Plot>& buildings)
   {
-    const bool allProducers = paths.width == large_.width;
+    const bool allProducers = paths.width != small_.width;
     const bool checkNew = allProducers ? site.groundProducer() : site.type == Protoss_Gateway;
     if (paths.exit < 0) return !checkNew;
     after_ = paths.before;
@@ -268,17 +289,19 @@ public:
         if (ox_ + x < 0 || ox_ + x >= mw * 4 || !BWAPI::Broodwar->isWalkable(ox_ + x, oy_ + y)) continue;
         const int i = y * Side + x;
         const int smaller = std::min({clearance[i + 1], clearance[i + Side], clearance[i + Side + 1]});
-        clearance[i] = static_cast<unsigned char>(std::min(smaller + 1, large_.width));
+        clearance[i] = static_cast<unsigned char>(std::min(smaller + 1, wide_.width));
       }
     }
     const Plot depot(base.x, base.y, Protoss_Nexus);
     prepare(large_, clearance, depot, buildings);
+    prepare(wide_, clearance, depot, buildings);
     if (gateways) prepare(small_, clearance, depot, buildings);
   }
 
   bool allows(const Plot& site, const std::vector<Plot>& buildings)
   {
-    return preserves(large_, site, buildings) && preserves(small_, site, buildings);
+    return preserves(large_, site, buildings) && preserves(small_, site, buildings) &&
+           preserves(wide_, site, buildings);
   }
 };
 }  // namespace
@@ -363,6 +386,7 @@ BWAPI::TilePosition ProtossStrategy::findBuildTile(const Runtime& rt, const BWAP
         const bool clearLane = b.type.isResourceDepot() || b.type.isResourceContainer() || b.type.isRefinery();
         if (site.overlaps(b, clearLane ? 1 : 0)) { blocked = true; break; }
         if (!b.ours || !site.sharesEdge(b)) continue;
+        if (pinchesBank(b, site, mw, mh) || pinchesBank(site, b, mw, mh)) { blocked = true; break; }
         ++edges;
         if (b.research()) techNeighbor = true;
         if (production && b.type != type) score += 4.0;
@@ -446,17 +470,17 @@ BWAPI::TilePosition ProtossStrategy::findBuildTile(const Runtime& rt, const BWAP
 
 // BWAPI hasPath only checks terrain. Flood the local walk grid using the actual
 // collision boxes, since Probes can pass through some gaps between flush buildings.
-static bool probeBoxedIn(BWAPI::Unit probe)
+static bool boxedIn(BWAPI::Unit passenger)
 {
   constexpr int r = 20, n = 2 * r + 1;
-  const auto pos = probe->getPosition();
-  const auto type = probe->getType();
+  const auto pos = passenger->getPosition();
+  const auto type = passenger->getType();
   bool blocked[n][n] = {};
   bool nearBuilding = false;
-  for (auto b : probe->getUnitsInRadius(7 * 32))
+  for (auto b : passenger->getUnitsInRadius(7 * 32))
   {
     if (!b || !b->exists() || !b->getType().isBuilding() || b->isFlying()) continue;
-    if (b->getPlayer() == probe->getPlayer()) nearBuilding = true;
+    if (b->getPlayer() == passenger->getPlayer()) nearBuilding = true;
     for (int y = 0; y < n; ++y)
     {
       const int py = pos.y + (y - r) * 8;
@@ -470,7 +494,14 @@ static bool probeBoxedIn(BWAPI::Unit probe)
     }
   }
   if (!nearBuilding) return false;
-  const BWAPI::WalkPosition origin(pos);
+  auto fits = [&](int x, int y) {
+    const int px = pos.x + (x - r) * 8, py = pos.y + (y - r) * 8;
+    if (px < type.dimensionLeft() || py < type.dimensionUp()) return false;
+    for (int j = (py - type.dimensionUp()) / 8; j <= (py + type.dimensionDown()) / 8; ++j)
+      for (int i = (px - type.dimensionLeft()) / 8; i <= (px + type.dimensionRight()) / 8; ++i)
+        if (!BWAPI::Broodwar->isWalkable(i, j)) return false;
+    return true;
+  };
   std::vector<int> cells{r * n + r};
   blocked[r][r] = true;
   for (size_t i = 0; i < cells.size(); ++i)
@@ -482,7 +513,7 @@ static bool probeBoxedIn(BWAPI::Unit probe)
       const int x = next % n, y = next / n;
       if (blocked[y][x]) continue;
       blocked[y][x] = true;
-      if (BWAPI::Broodwar->isWalkable(origin.x + x - r, origin.y + y - r)) cells.push_back(next);
+      if (fits(x, y)) cells.push_back(next);
     }
   }
   return true;
@@ -494,25 +525,28 @@ void ProtossStrategy::maintainBase(Runtime& rt)
   const auto self = BWAPI::Broodwar->self();
   if (!self || frame % 24 != 0) return;
 
-  if (rt.rescueProbeId_ >= 0)
+  if (rt.rescuePassengerId_ >= 0)
   {
-    const auto probe = BWAPI::Broodwar->getUnit(rt.rescueProbeId_);
+    const auto passenger = BWAPI::Broodwar->getUnit(rt.rescuePassengerId_);
     const auto shuttle = BWAPI::Broodwar->getUnit(rescueShuttleId_);
-    if (probe && probe->exists() && shuttle && shuttle->exists() &&
-        probe->getPlayer() == self && shuttle->getPlayer() == self)
+    if (passenger && passenger->exists() && shuttle && shuttle->exists() &&
+        passenger->getPlayer() == self && shuttle->getPlayer() == self)
     {
-      if (probe->getTransport() == shuttle)
+      if (passenger->getTransport() == shuttle)
       {
         pickedUp_ = true;
-        // Prefer a proven working mineral lane, falling back to open ground near a Nexus.
+        const bool fighter = !passenger->getType().isWorker();
         BWAPI::Position drop = BWAPI::Positions::None;
-        for (auto u : self->getUnits())
-        {
-          if (!u || !u->exists() || u->getType() != BWAPI::UnitTypes::Protoss_Probe ||
-              (u->getOrder() != BWAPI::Orders::MiningMinerals && u->getOrder() != BWAPI::Orders::ReturnMinerals)) continue;
-          const auto p = u->getPosition();
-          if (!drop.isValid() || shuttle->getDistance(p) < shuttle->getDistance(drop)) drop = p;
-        }
+        if (fighter && rt.homeGuardPos_.isValid() && rt.groundRoute_.clear(rt.homeGuardPos_, rt.homeGuardPos_))
+          drop = rt.homeGuardPos_;
+        if (!fighter)
+          for (auto u : self->getUnits())
+          {
+            if (!u || !u->exists() || u->getType() != BWAPI::UnitTypes::Protoss_Probe ||
+                (u->getOrder() != BWAPI::Orders::MiningMinerals && u->getOrder() != BWAPI::Orders::ReturnMinerals)) continue;
+            const auto p = u->getPosition();
+            if (!drop.isValid() || shuttle->getDistance(p) < shuttle->getDistance(drop)) drop = p;
+          }
         if (!drop.isValid())
         {
           for (const auto& depot : rt.bb().ownDepotPos)
@@ -520,19 +554,21 @@ void ProtossStrategy::maintainBase(Runtime& rt)
               for (int dx = -3; dx <= 3 && !drop.isValid(); ++dx)
               {
                 const auto t = BWAPI::TilePosition(depot) + BWAPI::TilePosition(dx, dy);
-                if (t.isValid() && BWAPI::Broodwar->isBuildable(t, true)) drop = tileToCenter(t, 1, 1);
+                if (!t.isValid() || !BWAPI::Broodwar->isBuildable(t, true)) continue;
+                const auto p = tileToCenter(t, 1, 1);
+                if (!fighter || rt.groundRoute_.clear(p, p)) drop = p;
               }
         }
         const bool timedOut = frame - rescueSince_ >= 30 * 24;
         if (!timedOut && shuttle->getOrder() == BWAPI::Orders::MoveUnload) return;
         if (!rt.allowAction(ApmPriority::Standard)) return;
-        if ((timedOut && shuttle->unload(probe)) || (drop.isValid() && shuttle->unloadAll(drop))) rt.commitAction();
-        // A command may fail on occupied ground. Keep the reservation until the Probe is out.
+        if ((timedOut && shuttle->unload(passenger)) || (drop.isValid() && shuttle->unloadAll(drop))) rt.commitAction();
+        // A command may fail on occupied ground. Keep the reservation until the passenger is out.
         return;
       }
       else if (!pickedUp_ && frame - rescueSince_ < 15 * 24) return;
     }
-    rt.rescueProbeId_ = rescueShuttleId_ = -1;
+    rt.rescuePassengerId_ = rescueShuttleId_ = -1;
     return;
   }
 
@@ -547,27 +583,33 @@ void ProtossStrategy::maintainBase(Runtime& rt)
   previous.swap(probeWatch_);
   for (auto u : self->getUnits())
   {
-    if (!u || !u->exists() || u->getType() != BWAPI::UnitTypes::Protoss_Probe || !u->isCompleted() ||
-        u->isLoaded() || u->isConstructing() || u->isCarryingMinerals() || u->isCarryingGas() ||
-        isWorkerReserved(rt, u->getID())) continue;
-    const auto order = u->getOrder();
-    if (!u->isIdle() && order != BWAPI::Orders::Move && order != BWAPI::Orders::MoveToMinerals) continue;
-    const auto pos = u->getPosition();
+    if (!u || !u->exists() || !u->isCompleted() || u->isLoaded()) continue;
+    const auto type = u->getType();
     const int id = u->getID();
-    const auto it = previous.find(id);
-    const auto sample = it != previous.end() && pos.getDistance(it->second.position) <= 16
-                        ? it->second : ProbeWatch{pos, frame};
-    probeWatch_[id] = sample;
-    if (frame - sample.since < 5 * 24 || !probeBoxedIn(u)) continue;
+    if (type == BWAPI::UnitTypes::Protoss_Probe)
+    {
+      if (u->isConstructing() || u->isCarryingMinerals() || u->isCarryingGas() || isWorkerReserved(rt, id)) continue;
+      const auto order = u->getOrder();
+      if (!u->isIdle() && order != BWAPI::Orders::Move && order != BWAPI::Orders::MoveToMinerals) continue;
+      const auto pos = u->getPosition();
+      const auto it = previous.find(id);
+      const auto sample = it != previous.end() && pos.getDistance(it->second.position) <= 16
+                          ? it->second : ProbeWatch{pos, frame};
+      probeWatch_[id] = sample;
+      if (frame - sample.since < 5 * 24) continue;
+    }
+    else if (!rt.thuban_.active || (type != BWAPI::UnitTypes::Protoss_Dragoon && type != BWAPI::UnitTypes::Protoss_Zealot) ||
+             !rt.groundRoute_.stuck(id, frame) || u->isUnderAttack() || u->isAttacking()) continue;
+    if (!boxedIn(u)) continue;
     if (rt.allowAction(ApmPriority::Standard) && shuttle->load(u))
     {
       rt.commitAction();
-      rt.rescueProbeId_ = id;
+      rt.rescuePassengerId_ = id;
       rescueShuttleId_ = shuttle->getID();
       rescueSince_ = frame;
       pickedUp_ = false;
       probeWatch_.clear();
-      rt.recordEvent("cmd: Shuttle rescue Probe " + std::to_string(id));
+      rt.recordEvent("cmd: Shuttle rescue " + type.getName() + " " + std::to_string(id));
       return;
     }
   }
@@ -629,8 +671,9 @@ void followLine(Runtime& rt, BWAPI::Unit caster, int frame)
   }
   if (!goal.isValid() || caster->getDistance(goal) < 48) return;
   const auto old = caster->getOrder() == Orders::Move ? caster->getOrderTargetPosition() : Positions::None;
-  if (!rt.groundRoute_.direct(caster->getPosition(), goal))
+  if (!rt.groundRoute_.clear(caster->getPosition(), goal))
     goal = rt.groundRoute_.waypoint(caster->getPosition(), goal, {}, old, rt.groundRoute_.stalled(caster, frame));
+  if (!goal.isValid()) return;
   if (old.isValid() && old.getDistance(goal) < 48 && caster->isMoving()) return;
   if (rt.allowAction(ApmPriority::Standard) && caster->move(goal)) rt.commitAction();
 }
@@ -832,11 +875,63 @@ void ProtossStrategy::microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int 
     }
   }
 
-  // Keep a home wing within interception distance while the rest can hunt.
-  // Assign the closest ships first so patrol duty doesn't churn every frame.
   std::map<int, BWAPI::Position> patrol;
   for (auto u : aircraft) if (u->getType() == Protoss_Corsair) corsairs.push_back(u);
-  const int guards = b.recentMutalisks ? (int(corsairs.size()) + 1) / 2 : int(corsairs.size()) / 4;
+  // Use the densest ready group, not total fleet size: ships crossing
+  // the map cannot help a pair already facing seven Mutalisks.
+  const bool wing = rt.thuban_.active && !corsairs.empty();
+  auto wingCenter = BWAPI::Positions::None;
+  auto cover = BWAPI::Positions::None;
+  int ready = 0;
+  if (wing)
+  {
+    for (auto lead : corsairs)
+    {
+      int nearby = 0;
+      for (auto ship : corsairs)
+        if (ship->getShields() >= 20 && frame >= flights_[ship->getID()].evadeUntil &&
+            !ship->isUnderStorm() && ship->getDistance(lead) <= 9 * 32) ++nearby;
+      if (nearby > ready) { ready = nearby; wingCenter = lead->getPosition(); }
+    }
+    if (!wingCenter.isValid()) wingCenter = corsairs.front()->getPosition();
+    cover = closestDepot(b, wingCenter);
+    // When falling back under AA, reinforce the threatened mineral line.
+    int nearestRaid = 26 * 32;
+    for (auto target : targets)
+    {
+      if (target->getType() != Zerg_Mutalisk) continue;
+      const auto depot = closestDepot(b, target->getPosition());
+      if (!depot.isValid() || target->getDistance(depot) >= nearestRaid) continue;
+      nearestRaid = target->getDistance(depot);
+      cover = depot;
+    }
+    const auto fallback = cover;
+    int best = 100000;
+    for (auto u : BWAPI::Broodwar->self()->getUnits())
+    {
+      if (!u || !u->exists() || !u->isCompleted() || u->isLoaded()) continue;
+      const bool cannon = u->getType() == Protoss_Photon_Cannon && u->isPowered();
+      if (!cannon && u->getType() != Protoss_Dragoon) continue;
+      if (!fallback.isValid() || u->getDistance(fallback) > 12 * 32) continue;
+      const int score = u->getDistance(wingCenter) - (cannon ? 8 * 32 : 0);
+      if (score < best) { best = score; cover = u->getPosition(); }
+    }
+    for (auto target : targets)
+    {
+      if (target->getType() != Zerg_Mutalisk) continue;
+      const int nearby = int(std::count_if(targets.begin(), targets.end(), [&](BWAPI::Unit other) {
+        return other->getType() == Zerg_Mutalisk && other->getDistance(target) <= 9 * 32;
+      }));
+      if (nearby >= 3 && nearby > 2 * ready)
+      {
+        rt.thuban_.wingRegroupUntil = frame + 4 * 24;
+        break;
+      }
+    }
+  }
+  const bool regroup = wing && frame < rt.thuban_.wingRegroupUntil && cover.isValid();
+  // Other plans keep their split patrols.
+  const int guards = wing ? 0 : (b.recentMutalisks ? (int(corsairs.size()) + 1) / 2 : int(corsairs.size()) / 4);
   for (int i = 0; i < guards && !b.ownDepotPos.empty(); ++i)
   {
     const auto home = b.ownDepotPos[i % b.ownDepotPos.size()];
@@ -915,16 +1010,25 @@ void ProtossStrategy::microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int 
       const auto tt = target->getType();
       const bool raid = tt != Zerg_Overlord && tt != Protoss_Observer &&
                         depot.isValid() && depot.getDistance(tp) <= 26 * 32;
-      if (raid) raidBase = depot;
+      if (raid && (!raidBase.isValid() || (wing && depot.getDistance(wingCenter) < raidBase.getDistance(wingCenter))))
+        raidBase = depot;
       const double d = pos.getDistance(tp);
       const bool inRange = u->isInWeaponRange(target);
       const bool priority = tt == Zerg_Scourge || tt == Zerg_Guardian || tt == Zerg_Mutalisk;
+      if (wing)
+      {
+        const bool emergency = tt == Zerg_Scourge && inRange;
+        const bool defended = cover.isValid() && pos.getDistance(cover) <= 5 * 32;
+        if (regroup && !emergency && !(inRange && defended && priority)) continue;
+        if (!raid && !emergency && !inRange && (ready < 3 || pos.getDistance(wingCenter) > 10 * 32)) continue;
+        if (tt == Zerg_Overlord && (ready < 3 || b.recentMutalisks)) continue;
+      }
       if (!raid && !inRange && post != patrol.end() && tp.getDistance(post->second) > 12 * 32) continue;
       if (!raid && !priority && tt != Zerg_Overlord && d > 10 * 32 &&
           (!escort.isValid() || tp.getDistance(escort) > 12 * 32)) continue;
       if (!inRange && crossesAA(tp, target)) continue;
       const bool transport = tt == Terran_Dropship || tt == Protoss_Shuttle;
-      double score = d - (target == u->getOrderTarget() ? 4 * 32 : 0);
+      double score = wing ? wingCenter.getDistance(tp) : d - (target == u->getOrderTarget() ? 4 * 32 : 0);
       if (raid) score += depot.getDistance(tp) - 30000 - (transport ? 256 : 0);
       if (priority) score -= 15000;
       if (tt == Zerg_Scourge && inRange) score -= 50000;
@@ -936,12 +1040,17 @@ void ProtossStrategy::microAir(Runtime& rt, const BWAPI::Unitset& aircraft, int 
     {
       if (u->getOrderTarget() != intercept) interceptors[intercept].insert(u);
     }
+    else if (regroup) flyTo(rt, u, cover, ApmPriority::Critical);
     else if (raidBase.isValid()) flyTo(rt, u, raidBase, ApmPriority::Critical);
     else if (frame % 12) continue;
+    else if (wing && (ready < 3 || b.recentMutalisks) && cover.isValid())
+      flyTo(rt, u, cover, ApmPriority::Standard);
+    else if (wing && pos.getDistance(wingCenter) > 10 * 32 && !crossesAA(wingCenter))
+      flyTo(rt, u, wingCenter, ApmPriority::Standard);
     else if (post != patrol.end()) flyTo(rt, u, post->second, ApmPriority::Standard);
     else
     {
-      const auto home = closestDepot(b, pos);
+      const auto home = closestDepot(b, wing ? wingCenter : pos);
       // Sweep the edges of the enemy's approach for exposed Overlords.
       auto hunt = BWAPI::Positions::None;
       if (b.enemyBase.isValid() && home.isValid() && corsairs.size() >= 2)
