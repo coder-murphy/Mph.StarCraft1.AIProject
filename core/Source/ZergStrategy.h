@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+
 #include "IRaceStrategy.h"
 
 namespace scai
@@ -10,7 +12,8 @@ namespace scai
 //   - Concurrent Overlord scaling (up to 2 in progress at 36+ supply).
 //   - Zerg building morphs (Lair/Hive/Sunken/Spore/Greater Spire) and unit morphs
 //     (Larva morphs + Lurker/Guardian/Devourer).
-//   - Unit micro: Lurker auto burrow/unburrow, Overlord mobile detection & retreat.
+//   - Unit micro: Lurker auto burrow/unburrow, Overlord mobile detection & retreat,
+//     Defiler Dark Swarm / Plague / Consume.
 class ZergStrategy : public IRaceStrategy
 {
 public:
@@ -37,6 +40,9 @@ public:
   void microSpecialUnits(Runtime& rt) override;
 
 private:
+  void microDefilers(Runtime& rt);
+
   int lastOverlordOrderFrame_;
+  std::map<int, int> lastDefilerCastFrame_;  // unit id -> last cast frame
 };
 }  // namespace scai

@@ -29,6 +29,7 @@ ZergStrategy::ZergStrategy()
 void ZergStrategy::reset()
 {
   lastOverlordOrderFrame_ = -100000;
+  lastDefilerCastFrame_.clear();
 }
 
 int ZergStrategy::countEquivalentUnits(const PlayerState& st, BWAPI::UnitType type, bool includePending) const
@@ -416,6 +417,136 @@ void ZergStrategy::microSpecialUnits(Runtime& rt)
       if (escort->getDistance(b.armyCenter) > 4 * 32 &&
           rt.allowAction(ApmPriority::Standard) && escort->move(b.armyCenter))
         rt.commitAction();
+    }
+  }
+
+  // 3) Defilers: Dark Swarm / Plague / Consume and following the army.
+  microDefilers(rt);
+}
+
+void ZergStrategy::microDefilers(Runtime& rt)
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+  const PlayerState& b = rt.bb();
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  if (frame % 6 != 0) return;
+  const double kTile = 32.0;
+
+  std::vector<BWAPI::Unit> defilers;
+  std::vector<BWAPI::Unit> zerglings;
+  for (auto& u : self->getUnits())
+  {
+    if (!u || !u->exists() || !u->isCompleted()) continue;
+    if (u->getType() == BWAPI::UnitTypes::Zerg_Defiler) defilers.push_back(u);
+    else if (u->getType() == BWAPI::UnitTypes::Zerg_Zergling) zerglings.push_back(u);
+  }
+  if (defilers.empty()) return;
+
+  // Visible enemy fighting units (no buildings / workers) as Plague and Swarm inputs.
+  std::vector<BWAPI::Unit> foes;
+  for (auto e : BWAPI::Broodwar->enemies())
+  {
+    if (!e || e->isDefeated()) continue;
+    for (auto& eu : e->getUnits())
+    {
+      if (!eu || !eu->exists() || !eu->isVisible()) continue;
+      const BWAPI::UnitType et = eu->getType();
+      if (et.isBuilding() || et.isWorker() || et.isSpell() || et.isInvincible()) continue;
+      foes.push_back(eu);
+    }
+  }
+
+  const bool hasPlague = self->hasResearched(BWAPI::TechTypes::Plague);
+  const bool hasConsume = self->hasResearched(BWAPI::TechTypes::Consume);
+
+  for (auto& d : defilers)
+  {
+    const int id = d->getID();
+    const std::map<int, int>::const_iterator last = lastDefilerCastFrame_.find(id);
+    if (last != lastDefilerCastFrame_.end() && frame - last->second < 36) continue;
+    if (d->isUnderStorm() || d->isBurrowed()) continue;
+
+    const BWAPI::Position dp = d->getPosition();
+    const int energy = d->getEnergy();
+    int near9 = 0;
+    int near12 = 0;
+    for (size_t i = 0; i < foes.size(); ++i)
+    {
+      const double dist = foes[i]->getDistance(dp);
+      if (dist <= 9 * kTile) ++near9;
+      if (dist <= 12 * kTile) ++near12;
+    }
+
+    // Plague on a dense enemy cluster (it also hurts our own units, so require few of ours inside).
+    if (hasPlague && energy >= 150 && near9 >= 3)
+    {
+      BWAPI::Position best = BWAPI::Positions::None;
+      int bestScore = 2;
+      for (size_t i = 0; i < foes.size(); ++i)
+      {
+        if (foes[i]->getDistance(dp) > 9 * kTile) continue;
+        const BWAPI::Position c = foes[i]->getPosition();
+        int enemyN = 0;
+        int ownN = 0;
+        for (size_t k = 0; k < foes.size(); ++k)
+          if (foes[k]->getDistance(c) <= 3 * kTile) ++enemyN;
+        for (auto& ou : self->getUnits())
+          if (ou && ou->exists() && !ou->getType().isBuilding() && ou->getDistance(c) <= 3 * kTile) ++ownN;
+        const int score = enemyN - 2 * ownN;
+        if (enemyN >= 3 && score > bestScore) { bestScore = score; best = c; }
+      }
+      if (best.isValid() && rt.allowAction(ApmPriority::Standard) &&
+          d->useTech(BWAPI::TechTypes::Plague, best))
+      {
+        rt.commitAction();
+        lastDefilerCastFrame_[id] = frame;
+        continue;
+      }
+    }
+
+    // Dark Swarm over our own army when it fights enemy ground units.
+    if (energy >= 100 && near9 >= 3 && b.armyCenterValid)
+    {
+      int friends = 0;
+      for (auto& cu : b.combatUnits)
+        if (cu && cu->exists() && cu->getDistance(b.armyCenter) <= 6 * kTile) ++friends;
+      if (friends >= 4 && b.armyCenter.getDistance(dp) <= 9 * kTile &&
+          rt.allowAction(ApmPriority::Standard) &&
+          d->useTech(BWAPI::TechTypes::Dark_Swarm, b.armyCenter))
+      {
+        rt.commitAction();
+        lastDefilerCastFrame_[id] = frame;
+        continue;
+      }
+    }
+
+    // Consume a Zergling for energy while the field is quiet (keep at least 6 Zerglings).
+    if (hasConsume && energy <= 100 && near12 == 0 && zerglings.size() >= 6)
+    {
+      BWAPI::Unit food = nullptr;
+      double bestD = 6 * kTile;
+      for (auto& z : zerglings)
+      {
+        const double dist = z->getDistance(dp);
+        if (dist < bestD) { bestD = dist; food = z; }
+      }
+      if (food && rt.allowAction(ApmPriority::Standard) &&
+          d->useTech(BWAPI::TechTypes::Consume, food))
+      {
+        rt.commitAction();
+        lastDefilerCastFrame_[id] = frame;
+        continue;
+      }
+    }
+
+    // Follow the army from slightly behind when not fighting.
+    if (near12 == 0 && b.armyCenterValid && !b.combatUnits.empty() &&
+        dp.getDistance(b.armyCenter) > 6 * kTile &&
+        rt.allowAction(ApmPriority::Standard) && d->move(b.armyCenter))
+    {
+      rt.commitAction();
+      lastDefilerCastFrame_[id] = frame - 12;  // short debounce for plain moves
     }
   }
 }

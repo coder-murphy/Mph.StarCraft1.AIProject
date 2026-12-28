@@ -3,7 +3,7 @@
   "meta": {
     "name": "coop_zerg",
     "title": "Claude Antares v1.0 · 心宿二｜双矿刺蛇转地刺，地刺塔驻防，按敌情补孢子与断肠",
-    "description": "参考 Myk Z v3.8 与 Unleaded Z v3.3：12农民先开分矿再起孵化池 / 14农民开气 / 小狗保底+提速 / 地刺塔与孢子塔按敌情加塔 / 升主巢 / 刺蛇巢 / 刺蛇+地刺主力 / 空军出现补龙塔与断肠 / 攻防升级逐级 / 发育期驻防，兵力集结后推进",
+    "description": "参考 Myk Z v3.8 与 Unleaded Z v3.3：12农民先开分矿再起孵化池 / 14农民开气 / 小狗保底+提速 / 地刺塔与孢子塔按敌情加塔 / 升主巢 / 刺蛇巢 / 刺蛇+地刺主力 / 空军出现补龙塔与断肠 / 攻防升级逐级 / 龙塔、大龙塔（守卫、吞噬者）/ 雷兽洞 + 雷兽升级 / 污染者丘 + 黑雾、瘟疫、吞噬 / 发育期驻防，兵力集结后推进",
     "version": 2,
     "race": "Zerg",
     "evalEveryFrames": 12
@@ -25,37 +25,82 @@
         "cond": {
           "type": "any",
           "conds": [
-            { "type": "baseUnderAttack", "who": "self", "withinSeconds": 8 },
-            { "type": "threatAtLeast", "level": 3 }
+            {
+              "type": "baseUnderAttack",
+              "who": "self",
+              "withinSeconds": 8
+            },
+            {
+              "type": "threatAtLeast",
+              "level": 3
+            }
           ]
         },
         "then": [
-          { "type": "setMode", "mode": "defend" },
-          { "type": "order", "kind": "defend", "target": "selfBase" }
+          {
+            "type": "setMode",
+            "mode": "defend"
+          },
+          {
+            "type": "order",
+            "kind": "defend",
+            "target": "selfBase"
+          }
         ]
       },
       {
         "type": "if",
-        "cond": { "type": "baseUnderAttack", "who": "ally", "withinSeconds": 6 },
+        "cond": {
+          "type": "baseUnderAttack",
+          "who": "ally",
+          "withinSeconds": 6
+        },
         "then": [
-          { "type": "setMode", "mode": "assist" },
-          { "type": "order", "kind": "defend", "target": "allyBase" }
+          {
+            "type": "setMode",
+            "mode": "assist"
+          },
+          {
+            "type": "order",
+            "kind": "defend",
+            "target": "allyBase"
+          }
         ]
       },
       {
         "type": "if",
-        "cond": { "type": "playerOrderIs", "value": "attack" },
+        "cond": {
+          "type": "playerOrderIs",
+          "value": "attack"
+        },
         "then": [
-          { "type": "setMode", "mode": "attack" },
-          { "type": "order", "kind": "assist", "target": "player" }
+          {
+            "type": "setMode",
+            "mode": "attack"
+          },
+          {
+            "type": "order",
+            "kind": "assist",
+            "target": "player"
+          }
         ]
       },
       {
         "type": "if",
-        "cond": { "type": "playerOrderIs", "value": "defend" },
+        "cond": {
+          "type": "playerOrderIs",
+          "value": "defend"
+        },
         "then": [
-          { "type": "setMode", "mode": "assist" },
-          { "type": "order", "kind": "defend", "target": "allyBase" }
+          {
+            "type": "setMode",
+            "mode": "assist"
+          },
+          {
+            "type": "order",
+            "kind": "defend",
+            "target": "allyBase"
+          }
         ]
       },
       {
@@ -63,26 +108,52 @@
         "cond": {
           "type": "all",
           "conds": [
-            { "type": "gameSecondsAtLeast", "value": 300 },
-            { "type": "armySupplyAtLeast", "value": { "weight": "aggression", "min": 14, "max": 30 } }
+            {
+              "type": "gameSecondsAtLeast",
+              "value": 300
+            },
+            {
+              "type": "armySupplyAtLeast",
+              "value": {
+                "weight": "aggression",
+                "min": 14,
+                "max": 30
+              }
+            }
           ]
         },
         "then": [
-          { "type": "setMode", "mode": "attack" },
+          {
+            "type": "setMode",
+            "mode": "attack"
+          },
           {
             "type": "order",
             "kind": "attack",
             "target": "enemyBase",
-            "minArmySupply": { "weight": "aggression", "min": 14, "max": 30 }
+            "minArmySupply": {
+              "weight": "aggression",
+              "min": 14,
+              "max": 30
+            }
           }
         ]
       },
       {
         "type": "if",
-        "cond": { "type": "always" },
+        "cond": {
+          "type": "always"
+        },
         "then": [
-          { "type": "setMode", "mode": "develop" },
-          { "type": "order", "kind": "defend", "target": "selfBase" }
+          {
+            "type": "setMode",
+            "mode": "develop"
+          },
+          {
+            "type": "order",
+            "kind": "defend",
+            "target": "selfBase"
+          }
         ]
       }
     ]
@@ -92,15 +163,24 @@
     "children": [
       {
         "type": "if",
-        "cond": { "type": "supplyLeftAtMost", "value": 2 },
+        "cond": {
+          "type": "supplyLeftAtMost",
+          "value": 2
+        },
         "then": [
-          { "type": "ensureSupply", "buffer": 2 }
+          {
+            "type": "ensureSupply",
+            "buffer": 2
+          }
         ]
       },
       {
         "type": "ensureSupply",
         "buffer": 5,
-        "when": { "type": "supplyUsedAtLeast", "value": 24 }
+        "when": {
+          "type": "supplyUsedAtLeast",
+          "value": 24
+        }
       },
       {
         "type": "ensureGas",
@@ -109,14 +189,25 @@
         "when": {
           "type": "all",
           "conds": [
-            { "type": "ownCountAtLeast", "unit": "Zerg_Spawning_Pool", "value": 1, "includePending": true },
-            { "type": "workersAtLeast", "value": 13 }
+            {
+              "type": "ownCountAtLeast",
+              "unit": "Zerg_Spawning_Pool",
+              "value": 1,
+              "includePending": true
+            },
+            {
+              "type": "workersAtLeast",
+              "value": 13
+            }
           ]
         }
       },
       {
         "type": "if",
-        "cond": { "type": "modeIs", "mode": "defend" },
+        "cond": {
+          "type": "modeIs",
+          "mode": "defend"
+        },
         "then": [
           {
             "type": "priority",
@@ -124,21 +215,43 @@
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Lurker",
-                "count": { "weight": "defense", "min": 2, "max": 6 },
-                "when": { "type": "hasTech", "tech": "Lurker_Aspect" }
+                "count": {
+                  "weight": "defense",
+                  "min": 2,
+                  "max": 6
+                },
+                "when": {
+                  "type": "hasTech",
+                  "tech": "Lurker_Aspect"
+                }
               },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Hydralisk",
-                "count": { "weight": "defense", "min": 6, "max": 14 },
-                "when": { "type": "gasAtLeast", "value": 50 }
+                "count": {
+                  "weight": "defense",
+                  "min": 6,
+                  "max": 14
+                },
+                "when": {
+                  "type": "gasAtLeast",
+                  "value": 50
+                }
               },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Zergling",
-                "count": { "weight": "defense", "min": 10, "max": 20 }
+                "count": {
+                  "weight": "defense",
+                  "min": 10,
+                  "max": 20
+                }
               },
-              { "type": "buildBuilding", "building": "Zerg_Spawning_Pool", "count": 1 }
+              {
+                "type": "buildBuilding",
+                "building": "Zerg_Spawning_Pool",
+                "count": 1
+              }
             ]
           }
         ]
@@ -148,8 +261,14 @@
         "cond": {
           "type": "any",
           "conds": [
-            { "type": "modeIs", "mode": "attack" },
-            { "type": "modeIs", "mode": "assist" }
+            {
+              "type": "modeIs",
+              "mode": "attack"
+            },
+            {
+              "type": "modeIs",
+              "mode": "assist"
+            }
           ]
         },
         "then": [
@@ -158,32 +277,158 @@
             "children": [
               {
                 "type": "trainUnit",
-                "unit": "Zerg_Scourge",
-                "count": { "weight": "army", "min": 4, "max": 10 },
+                "unit": "Zerg_Defiler",
+                "count": {
+                  "weight": "tech",
+                  "min": 1,
+                  "max": 3
+                },
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "enemyAirSupplyAtLeast", "value": 6 },
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Spire", "value": 1, "includePending": false }
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Defiler_Mound",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "gasAtLeast",
+                      "value": 150
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Zerg_Guardian",
+                "count": {
+                  "weight": "tech",
+                  "min": 3,
+                  "max": 8
+                },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Greater_Spire",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "gasAtLeast",
+                      "value": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Zerg_Ultralisk",
+                "count": {
+                  "weight": "army",
+                  "min": 3,
+                  "max": 8
+                },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Ultralisk_Cavern",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "gasAtLeast",
+                      "value": 200
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Zerg_Scourge",
+                "count": {
+                  "weight": "army",
+                  "min": 4,
+                  "max": 10
+                },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "enemyAirSupplyAtLeast",
+                      "value": 6
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Spire",
+                      "value": 1,
+                      "includePending": false
+                    }
                   ]
                 }
               },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Lurker",
-                "count": { "weight": "tech", "min": 3, "max": 8 },
-                "when": { "type": "hasTech", "tech": "Lurker_Aspect" }
+                "count": {
+                  "weight": "tech",
+                  "min": 3,
+                  "max": 8
+                },
+                "when": {
+                  "type": "hasTech",
+                  "tech": "Lurker_Aspect"
+                }
               },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Hydralisk",
-                "count": { "weight": "army", "min": 10, "max": 24 },
-                "when": { "type": "gasAtLeast", "value": 50 }
+                "count": {
+                  "weight": "army",
+                  "min": 10,
+                  "max": 24
+                },
+                "when": {
+                  "type": "gasAtLeast",
+                  "value": 50
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Zerg_Mutalisk",
+                "count": {
+                  "weight": "army",
+                  "min": 6,
+                  "max": 14
+                },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Spire",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "gasAtLeast",
+                      "value": 100
+                    }
+                  ]
+                }
               },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Zergling",
-                "count": { "weight": "army", "min": 12, "max": 24 }
+                "count": {
+                  "weight": "army",
+                  "min": 12,
+                  "max": 24
+                }
               }
             ]
           }
@@ -191,20 +436,33 @@
       },
       {
         "type": "if",
-        "cond": { "type": "always" },
+        "cond": {
+          "type": "always"
+        },
         "then": [
           {
             "type": "priority",
             "children": [
               {
                 "type": "trainWorker",
-                "target": { "weight": "economy", "min": 38, "max": 60 }
+                "target": {
+                  "weight": "economy",
+                  "min": 38,
+                  "max": 60
+                }
               },
               {
                 "type": "expand",
                 "targetCount": 2,
-                "minMinerals": { "weight": "expansion", "min": 280, "max": 360 },
-                "when": { "type": "workersAtLeast", "value": 12 }
+                "minMinerals": {
+                  "weight": "expansion",
+                  "min": 280,
+                  "max": 360
+                },
+                "when": {
+                  "type": "workersAtLeast",
+                  "value": 12
+                }
               },
               {
                 "type": "buildBuilding",
@@ -213,12 +471,23 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "workersAtLeast", "value": 11 },
+                    {
+                      "type": "workersAtLeast",
+                      "value": 11
+                    },
                     {
                       "type": "any",
                       "conds": [
-                        { "type": "ownCountAtLeast", "unit": "Zerg_Hatchery", "value": 2, "includePending": true },
-                        { "type": "gameSecondsAtLeast", "value": 110 }
+                        {
+                          "type": "ownCountAtLeast",
+                          "unit": "Zerg_Hatchery",
+                          "value": 2,
+                          "includePending": true
+                        },
+                        {
+                          "type": "gameSecondsAtLeast",
+                          "value": 110
+                        }
                       ]
                     }
                   ]
@@ -227,27 +496,56 @@
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Zergling",
-                "count": { "weight": "defense", "min": 12, "max": 20 },
+                "count": {
+                  "weight": "defense",
+                  "min": 12,
+                  "max": 20
+                },
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "enemyRaceIs", "race": "Zerg" },
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Spawning_Pool", "value": 1, "includePending": false }
+                    {
+                      "type": "enemyRaceIs",
+                      "race": "Zerg"
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Spawning_Pool",
+                      "value": 1,
+                      "includePending": false
+                    }
                   ]
                 }
               },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Zergling",
-                "count": { "weight": "defense", "min": 4, "max": 8 },
-                "when": { "type": "ownCountAtLeast", "unit": "Zerg_Spawning_Pool", "value": 1, "includePending": false }
+                "count": {
+                  "weight": "defense",
+                  "min": 4,
+                  "max": 8
+                },
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Spawning_Pool",
+                  "value": 1,
+                  "includePending": false
+                }
               },
-              { "type": "research", "tech": "Metabolic_Boost" },
+              {
+                "type": "research",
+                "tech": "Metabolic_Boost"
+              },
               {
                 "type": "buildBuilding",
                 "building": "Zerg_Spore_Colony",
                 "count": 1,
-                "when": { "type": "ownCountAtLeast", "unit": "Zerg_Evolution_Chamber", "value": 1, "includePending": false }
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Evolution_Chamber",
+                  "value": 1,
+                  "includePending": false
+                }
               },
               {
                 "type": "buildBuilding",
@@ -256,15 +554,27 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "enemyAirSupplyAtLeast", "value": 4 },
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Evolution_Chamber", "value": 1, "includePending": false }
+                    {
+                      "type": "enemyAirSupplyAtLeast",
+                      "value": 4
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Evolution_Chamber",
+                      "value": 1,
+                      "includePending": false
+                    }
                   ]
                 }
               },
               {
                 "type": "buildBuilding",
                 "building": "Zerg_Sunken_Colony",
-                "count": { "weight": "defense", "min": 1, "max": 4 }
+                "count": {
+                  "weight": "defense",
+                  "min": 1,
+                  "max": 4
+                }
               },
               {
                 "type": "buildBuilding",
@@ -273,26 +583,64 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Spawning_Pool", "value": 1, "includePending": false },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Spawning_Pool",
+                      "value": 1,
+                      "includePending": false
+                    },
                     {
                       "type": "any",
                       "conds": [
                         {
                           "type": "not",
-                          "cond": { "type": "ownCountAtLeast", "unit": "Zerg_Sunken_Colony", "value": { "weight": "defense", "min": 1, "max": 4 }, "includePending": true }
+                          "cond": {
+                            "type": "ownCountAtLeast",
+                            "unit": "Zerg_Sunken_Colony",
+                            "value": {
+                              "weight": "defense",
+                              "min": 1,
+                              "max": 4
+                            },
+                            "includePending": true
+                          }
                         },
                         {
                           "type": "all",
                           "conds": [
-                            { "type": "ownCountAtLeast", "unit": "Zerg_Evolution_Chamber", "value": 1, "includePending": false },
-                            { "type": "not", "cond": { "type": "ownCountAtLeast", "unit": "Zerg_Spore_Colony", "value": 1, "includePending": true } }
+                            {
+                              "type": "ownCountAtLeast",
+                              "unit": "Zerg_Evolution_Chamber",
+                              "value": 1,
+                              "includePending": false
+                            },
+                            {
+                              "type": "not",
+                              "cond": {
+                                "type": "ownCountAtLeast",
+                                "unit": "Zerg_Spore_Colony",
+                                "value": 1,
+                                "includePending": true
+                              }
+                            }
                           ]
                         },
                         {
                           "type": "all",
                           "conds": [
-                            { "type": "enemyAirSupplyAtLeast", "value": 4 },
-                            { "type": "not", "cond": { "type": "ownCountAtLeast", "unit": "Zerg_Spore_Colony", "value": 2, "includePending": true } }
+                            {
+                              "type": "enemyAirSupplyAtLeast",
+                              "value": 4
+                            },
+                            {
+                              "type": "not",
+                              "cond": {
+                                "type": "ownCountAtLeast",
+                                "unit": "Zerg_Spore_Colony",
+                                "value": 2,
+                                "includePending": true
+                              }
+                            }
                           ]
                         }
                       ]
@@ -307,8 +655,16 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Spawning_Pool", "value": 1, "includePending": false },
-                    { "type": "workersAtLeast", "value": 20 }
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Spawning_Pool",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "workersAtLeast",
+                      "value": 20
+                    }
                   ]
                 }
               },
@@ -319,9 +675,22 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Spawning_Pool", "value": 1, "includePending": false },
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Hatchery", "value": 2, "includePending": true },
-                    { "type": "workersAtLeast", "value": 22 }
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Spawning_Pool",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Hatchery",
+                      "value": 2,
+                      "includePending": true
+                    },
+                    {
+                      "type": "workersAtLeast",
+                      "value": 22
+                    }
                   ]
                 }
               },
@@ -332,25 +701,56 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Spawning_Pool", "value": 1, "includePending": false },
-                    { "type": "workersAtLeast", "value": 24 }
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Spawning_Pool",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "workersAtLeast",
+                      "value": 24
+                    }
                   ]
                 }
               },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Hydralisk",
-                "count": { "weight": "army", "min": 8, "max": 18 },
-                "when": { "type": "gasAtLeast", "value": 50 }
+                "count": {
+                  "weight": "army",
+                  "min": 8,
+                  "max": 18
+                },
+                "when": {
+                  "type": "gasAtLeast",
+                  "value": 50
+                }
               },
-              { "type": "research", "tech": "Muscular_Augments" },
-              { "type": "research", "tech": "Grooved_Spines" },
-              { "type": "research", "tech": "Lurker_Aspect" },
+              {
+                "type": "research",
+                "tech": "Muscular_Augments"
+              },
+              {
+                "type": "research",
+                "tech": "Grooved_Spines"
+              },
+              {
+                "type": "research",
+                "tech": "Lurker_Aspect"
+              },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Lurker",
-                "count": { "weight": "tech", "min": 3, "max": 8 },
-                "when": { "type": "hasTech", "tech": "Lurker_Aspect" }
+                "count": {
+                  "weight": "tech",
+                  "min": 3,
+                  "max": 8
+                },
+                "when": {
+                  "type": "hasTech",
+                  "tech": "Lurker_Aspect"
+                }
               },
               {
                 "type": "buildBuilding",
@@ -359,39 +759,80 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "enemyAirSupplyAtLeast", "value": 3 },
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Lair", "value": 1, "includePending": false }
+                    {
+                      "type": "enemyAirSupplyAtLeast",
+                      "value": 3
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Lair",
+                      "value": 1,
+                      "includePending": false
+                    }
                   ]
                 }
               },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Scourge",
-                "count": { "weight": "army", "min": 4, "max": 10 },
+                "count": {
+                  "weight": "army",
+                  "min": 4,
+                  "max": 10
+                },
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "enemyAirSupplyAtLeast", "value": 6 },
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Spire", "value": 1, "includePending": false }
+                    {
+                      "type": "enemyAirSupplyAtLeast",
+                      "value": 6
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Spire",
+                      "value": 1,
+                      "includePending": false
+                    }
                   ]
                 }
               },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Zergling",
-                "count": { "weight": "army", "min": 10, "max": 20 }
+                "count": {
+                  "weight": "army",
+                  "min": 10,
+                  "max": 20
+                }
               },
-              { "type": "research", "tech": "Zerg_Missile_Attacks" },
-              { "type": "research", "tech": "Zerg_Carapace" },
+              {
+                "type": "research",
+                "tech": "Zerg_Missile_Attacks"
+              },
+              {
+                "type": "research",
+                "tech": "Zerg_Carapace"
+              },
               {
                 "type": "expand",
                 "targetCount": 3,
-                "minMinerals": { "weight": "expansion", "min": 350, "max": 550 },
+                "minMinerals": {
+                  "weight": "expansion",
+                  "min": 350,
+                  "max": 550
+                },
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "workersAtLeast", "value": 26 },
-                    { "type": "operationalBasesAtLeast", "count": 2, "minWorkers": 8 }
+                    {
+                      "type": "workersAtLeast",
+                      "value": 26
+                    },
+                    {
+                      "type": "operationalBasesAtLeast",
+                      "count": 2,
+                      "minWorkers": 8
+                    }
                   ]
                 }
               },
@@ -399,13 +840,23 @@
                 "type": "ensureGas",
                 "refineries": 2,
                 "workers": 3,
-                "when": { "type": "ownCountAtLeast", "unit": "Zerg_Hatchery", "value": 2, "includePending": false }
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Hatchery",
+                  "value": 2,
+                  "includePending": false
+                }
               },
               {
                 "type": "ensureGas",
                 "refineries": 3,
                 "workers": 3,
-                "when": { "type": "ownCountAtLeast", "unit": "Zerg_Hatchery", "value": 3, "includePending": false }
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Hatchery",
+                  "value": 3,
+                  "includePending": false
+                }
               },
               {
                 "type": "buildBuilding",
@@ -414,9 +865,22 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Lair", "value": 1, "includePending": false },
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Hydralisk_Den", "value": 1, "includePending": false },
-                    { "type": "workersAtLeast", "value": 32 }
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Lair",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Hydralisk_Den",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "workersAtLeast",
+                      "value": 32
+                    }
                   ]
                 }
               },
@@ -427,12 +891,366 @@
                 "when": {
                   "type": "all",
                   "conds": [
-                    { "type": "ownCountAtLeast", "unit": "Zerg_Queens_Nest", "value": 1, "includePending": false },
-                    { "type": "operationalBasesAtLeast", "count": 3, "minWorkers": 8 }
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Queens_Nest",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "operationalBasesAtLeast",
+                      "count": 3,
+                      "minWorkers": 8
+                    }
                   ]
                 }
               },
-              { "type": "research", "tech": "Zerg_Melee_Attacks" }
+              {
+                "type": "research",
+                "tech": "Zerg_Melee_Attacks"
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Zerg_Evolution_Chamber",
+                "count": 2,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Evolution_Chamber",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "workersAtLeast",
+                      "value": 30
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Zerg_Spire",
+                "count": 1,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Lair",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "workersAtLeast",
+                      "value": 34
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "research",
+                "tech": "Pneumatized_Carapace",
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Lair",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "research",
+                "tech": "Antennae",
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Lair",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "research",
+                "tech": "Zerg_Flyer_Attacks",
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Spire",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "research",
+                "tech": "Zerg_Flyer_Carapace",
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Spire",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Zerg_Mutalisk",
+                "count": {
+                  "weight": "army",
+                  "min": 6,
+                  "max": 14
+                },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Spire",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "gasAtLeast",
+                      "value": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Zerg_Greater_Spire",
+                "count": 1,
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Hive",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Spire",
+                      "value": 1,
+                      "includePending": false
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Zerg_Guardian",
+                "count": {
+                  "weight": "tech",
+                  "min": 3,
+                  "max": 8
+                },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Greater_Spire",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "gasAtLeast",
+                      "value": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Zerg_Devourer",
+                "count": {
+                  "weight": "tech",
+                  "min": 2,
+                  "max": 4
+                },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Greater_Spire",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "enemyAirSupplyAtLeast",
+                      "value": 8
+                    },
+                    {
+                      "type": "gasAtLeast",
+                      "value": 150
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "research",
+                "tech": "Adrenal_Glands",
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Hive",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Zerg_Ultralisk_Cavern",
+                "count": 1,
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Hive",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "research",
+                "tech": "Chitinous_Plating",
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Ultralisk_Cavern",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "research",
+                "tech": "Anabolic_Synthesis",
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Ultralisk_Cavern",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Zerg_Ultralisk",
+                "count": {
+                  "weight": "army",
+                  "min": 3,
+                  "max": 8
+                },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Ultralisk_Cavern",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "gasAtLeast",
+                      "value": 200
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "buildBuilding",
+                "building": "Zerg_Defiler_Mound",
+                "count": 1,
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Hive",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "research",
+                "tech": "Metasynaptic_Node",
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Defiler_Mound",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "research",
+                "tech": "Plague",
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Defiler_Mound",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "research",
+                "tech": "Consume",
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Defiler_Mound",
+                  "value": 1,
+                  "includePending": false
+                }
+              },
+              {
+                "type": "trainUnit",
+                "unit": "Zerg_Defiler",
+                "count": {
+                  "weight": "tech",
+                  "min": 1,
+                  "max": 3
+                },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Defiler_Mound",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "gasAtLeast",
+                      "value": 150
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "expand",
+                "targetCount": 4,
+                "minMinerals": {
+                  "weight": "expansion",
+                  "min": 400,
+                  "max": 600
+                },
+                "when": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "workersAtLeast",
+                      "value": 46
+                    },
+                    {
+                      "type": "operationalBasesAtLeast",
+                      "count": 3,
+                      "minWorkers": 8
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "ensureGas",
+                "refineries": 4,
+                "workers": 3,
+                "when": {
+                  "type": "ownCountAtLeast",
+                  "unit": "Zerg_Hatchery",
+                  "value": 4,
+                  "includePending": false
+                }
+              }
             ]
           }
         ]
