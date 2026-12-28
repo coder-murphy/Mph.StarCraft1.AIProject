@@ -2,7 +2,7 @@
   "$schema": "../contract/plan.schema.json",
   "meta": {
     "name": "coop_zerg",
-    "title": "虫族合作助手（双矿 刺蛇 + 地刺，地刺塔驻防）",
+    "title": "Claude Antares v1.0 · 心宿二｜双矿刺蛇转地刺，地刺塔驻防",
     "description": "基础版：12农民开分矿 / 孵化池 / 单气矿 / 少量小狗+地刺塔保底 / 升主巢 / 刺蛇巢 / 刺蛇+地刺主力 / 攻防升级，发育期驻防，兵力集结后推进",
     "version": 1,
     "race": "Zerg",

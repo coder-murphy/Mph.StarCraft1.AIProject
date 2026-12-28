@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | 人族 | [Gemini Polaris · 北极星](plans/coop_terran.json) | 机械化部队、坦克阵地与隐飞骚扰 |
 | 神族 | [GPT Thuban · 右枢](plans/coop_protoss.json) | 龙骑与金甲配合、闪电兵施法、对虫族的海盗船拦截 |
-| 虫族 | [虫族合作助手](plans/coop_zerg.json) | 双矿发育、刺蛇转地刺与基地驻防 |
+| 虫族 | [Claude Antares · 心宿二](plans/coop_zerg.json) | 双矿发育、刺蛇转地刺与基地驻防 |
 
 ### 实时态势窗
 

@@ -17,6 +17,7 @@ public:
   ZergStrategy();
 
   const char* raceName() const override { return "zerg"; }
+  const char* aiName() const override { return "Claude Antares v1.0"; }
   void reset() override;
 
   int countEquivalentUnits(const PlayerState& st, BWAPI::UnitType type, bool includePending) const override;
