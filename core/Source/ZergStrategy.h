@@ -13,7 +13,7 @@ namespace scai
 //   - Zerg building morphs (Lair/Hive/Sunken/Spore/Greater Spire) and unit morphs
 //     (Larva morphs + Lurker/Guardian/Devourer).
 //   - Unit micro: Lurker auto burrow/unburrow, Overlord mobile detection & retreat,
-//     Defiler Dark Swarm / Plague / Consume.
+//     Defiler Dark Swarm / Plague / Consume, Mutalisk stacking + hit-and-run kiting.
 class ZergStrategy : public IRaceStrategy
 {
 public:
@@ -41,8 +41,10 @@ public:
 
 private:
   void microDefilers(Runtime& rt);
+  void microMutalisks(Runtime& rt);
 
   int lastOverlordOrderFrame_;
+  int lastMutaStackFrame_;
   std::map<int, int> lastDefilerCastFrame_;  // unit id -> last cast frame
 };
 }  // namespace scai

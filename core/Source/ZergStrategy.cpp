@@ -22,13 +22,14 @@ bool isZergUnitMorphType(BWAPI::UnitType type)
 }  // namespace
 
 ZergStrategy::ZergStrategy()
-  : lastOverlordOrderFrame_(-100000)
+  : lastOverlordOrderFrame_(-100000), lastMutaStackFrame_(-100000)
 {
 }
 
 void ZergStrategy::reset()
 {
   lastOverlordOrderFrame_ = -100000;
+  lastMutaStackFrame_ = -100000;
   lastDefilerCastFrame_.clear();
 }
 
@@ -422,6 +423,167 @@ void ZergStrategy::microSpecialUnits(Runtime& rt)
 
   // 3) Defilers: Dark Swarm / Plague / Consume and following the army.
   microDefilers(rt);
+
+  // 4) Mutalisk stacking and hit-and-run.
+  microMutalisks(rt);
+}
+
+// Mutalisk flock control:
+//   - Stack ("magic box"): while no enemy is near, spread-out Mutalisks are moved onto one point
+//     so the whole flock flies and fights as a single tight clump (Glave Wurm bounces hit more).
+//   - Hit-and-run ("甩尾"): in a fight, units whose weapon is ready attack one focused target while
+//     units still reloading drag back along the away-vector as ONE group move (re-stacking them);
+//     the flock never stands still in range while its cooldown ticks.
+//   - Disengage: if enemy anti-air clearly outweighs the flock, pull it back toward home.
+// Group orders only (<= 2-3 commands per tick) to keep within the APM budget.
+void ZergStrategy::microMutalisks(Runtime& rt)
+{
+  BWAPI::Player self = BWAPI::Broodwar->self();
+  if (!self) return;
+  const int frame = BWAPI::Broodwar->getFrameCount();
+  const double kTile = 32.0;
+
+  std::vector<BWAPI::Unit> mutas;
+  for (auto& u : self->getUnits())
+  {
+    if (u && u->exists() && u->isCompleted() && u->getType() == BWAPI::UnitTypes::Zerg_Mutalisk &&
+        !u->isLockedDown() && !u->isStasised() && !u->isMaelstrommed())
+      mutas.push_back(u);
+  }
+  if (mutas.size() < 4) return;
+
+  double sx = 0.0, sy = 0.0;
+  for (size_t i = 0; i < mutas.size(); ++i)
+  {
+    sx += mutas[i]->getPosition().x;
+    sy += mutas[i]->getPosition().y;
+  }
+  const BWAPI::Position center(static_cast<int>(sx / mutas.size()), static_cast<int>(sy / mutas.size()));
+  const int mapW = BWAPI::Broodwar->mapWidth() * 32;
+  const int mapH = BWAPI::Broodwar->mapHeight() * 32;
+  auto clampPos = [&](double x, double y) {
+    return BWAPI::Position(static_cast<int>(std::max(24.0, std::min(static_cast<double>(mapW - 24), x))),
+                           static_cast<int>(std::max(24.0, std::min(static_cast<double>(mapH - 24), y))));
+  };
+
+  // Enemies near the flock.
+  std::vector<BWAPI::Unit> foes;
+  for (auto e : BWAPI::Broodwar->enemies())
+  {
+    if (!e || e->isDefeated()) continue;
+    for (auto& eu : e->getUnits())
+    {
+      if (!eu || !eu->exists() || !eu->isVisible()) continue;
+      const BWAPI::UnitType et = eu->getType();
+      if (et.isInvincible() || et.isSpell() || et == BWAPI::UnitTypes::Zerg_Larva ||
+          et == BWAPI::UnitTypes::Zerg_Egg || et == BWAPI::UnitTypes::Protoss_Interceptor ||
+          et == BWAPI::UnitTypes::Terran_Vulture_Spider_Mine)
+        continue;
+      if (eu->getDistance(center) <= 14 * kTile) foes.push_back(eu);
+    }
+  }
+
+  auto lockAll = [&](int frames) {
+    for (size_t i = 0; i < mutas.size(); ++i) rt.disengageUntil_[mutas[i]->getID()] = frame + frames;
+  };
+
+  // ---- Calm: stack the flock when it is strung out ----
+  if (foes.empty())
+  {
+    double spread = 0.0;
+    for (size_t i = 0; i < mutas.size(); ++i)
+      spread = std::max(spread, mutas[i]->getPosition().getDistance(center));
+    if (spread > 2.5 * kTile && frame - lastMutaStackFrame_ >= 16)
+    {
+      BWAPI::Unitset all;
+      for (size_t i = 0; i < mutas.size(); ++i) all.insert(mutas[i]);
+      if (rt.allowAction(ApmPriority::Micro) && all.move(center))
+      {
+        rt.commitAction();
+        lastMutaStackFrame_ = frame;
+        lockAll(16);
+      }
+    }
+    return;
+  }
+
+  // ---- Fight: judge anti-air danger around the flock ----
+  double aaDanger = 0.0;
+  for (size_t i = 0; i < foes.size(); ++i)
+  {
+    const BWAPI::UnitType et = foes[i]->getType();
+    if (et.airWeapon() == BWAPI::WeaponTypes::None || et.isWorker()) continue;
+    if (foes[i]->getDistance(center) > 11 * kTile) continue;
+    aaDanger += et.isBuilding() ? 2.0 : std::max(1.0, static_cast<double>(et.supplyRequired()) * 0.5);
+  }
+  const double mine = static_cast<double>(mutas.size()) * 1.5;  // a Mutalisk is worth ~1.5 supply
+  if (aaDanger > mine * 1.2)
+  {
+    // Clearly outgunned in the air: withdraw toward home, hold off the army order for a while.
+    const PlayerState& b = rt.bb();
+    if (b.selfBase.isValid())
+    {
+      BWAPI::Unitset all;
+      for (size_t i = 0; i < mutas.size(); ++i) all.insert(mutas[i]);
+      const BWAPI::Position home = baseCenter(b.selfBase);
+      if (rt.allowAction(ApmPriority::Standard) && all.move(home))
+      {
+        rt.commitAction();
+        lockAll(72);
+        rt.recordEvent("micro: mutalisks withdraw (enemy AA " + std::to_string(static_cast<int>(aaDanger)) +
+                       " vs flock " + std::to_string(static_cast<int>(mine)) + ")");
+      }
+    }
+    return;
+  }
+
+  // Focus target: weak, reachable, not AA-heavy; workers first, buildings last.
+  BWAPI::Unit target = nullptr;
+  double bestScore = 1e18;
+  for (size_t i = 0; i < foes.size(); ++i)
+  {
+    BWAPI::Unit eu = foes[i];
+    const BWAPI::UnitType et = eu->getType();
+    if (eu->getDistance(center) > 9 * kTile) continue;
+    if (eu->isCloaked() && !eu->isDetected()) continue;
+    double score = eu->getDistance(center) / kTile * 8.0 + (eu->getHitPoints() + eu->getShields()) / 12.0;
+    if (et.airWeapon() != BWAPI::WeaponTypes::None) score += 14.0;  // dangerous to us, but not first
+    if (et.isWorker()) score -= 12.0;
+    if (et.isBuilding()) score += 60.0;
+    if (score < bestScore) { bestScore = score; target = eu; }
+  }
+  if (!target) return;
+
+  // Retreat point: straight away from the target, ~3 tiles from the flock centre.
+  double dx = center.x - target->getPosition().x;
+  double dy = center.y - target->getPosition().y;
+  const double len = std::sqrt(dx * dx + dy * dy);
+  if (len < 1.0) { dx = 0.0; dy = 1.0; } else { dx /= len; dy /= len; }
+  const BWAPI::Position retreat = clampPos(center.x + dx * 3.0 * kTile, center.y + dy * 3.0 * kTile);
+
+  BWAPI::Unitset ready, reload;
+  for (size_t i = 0; i < mutas.size(); ++i)
+  {
+    BWAPI::Unit u = mutas[i];
+    const int cd = std::max(u->getGroundWeaponCooldown(), u->getAirWeaponCooldown());
+    if (cd <= 12 || u->isAttackFrame() || u->isStartingAttack())
+    {
+      if (u->getOrderTarget() == target && (u->isAttacking() || u->getOrder() == BWAPI::Orders::AttackUnit)) continue;
+      ready.insert(u);
+    }
+    else
+    {
+      const BWAPI::Position otp = u->getOrderTargetPosition();
+      if (u->getOrder() == BWAPI::Orders::Move && otp.isValid() && otp.getDistance(retreat) <= 2 * kTile) continue;
+      if (u->getPosition().getDistance(retreat) <= 1.0 * kTile) continue;
+      reload.insert(u);
+    }
+  }
+  if (!ready.empty() && rt.allowAction(ApmPriority::Micro) && ready.attack(target))
+    rt.commitAction();
+  if (!reload.empty() && rt.allowAction(ApmPriority::Micro) && reload.move(retreat))
+    rt.commitAction();
+  lockAll(10);
 }
 
 void ZergStrategy::microDefilers(Runtime& rt)
