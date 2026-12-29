@@ -3,7 +3,7 @@
   "meta": {
     "name": "coop_zerg",
     "title": "Claude Antares v1.0 · 心宿二｜双矿刺蛇转地刺，地刺塔驻防，按敌情补孢子与断肠",
-    "description": "参考 Myk Z v3.8 与 Unleaded Z v3.3：12农民先开分矿再起孵化池 / 14农民开气 / 小狗保底+提速 / 地刺塔与孢子塔按敌情加塔 / 升主巢 / 刺蛇巢 / 刺蛇+地刺主力 / 空军出现补龙塔与断肠 / 攻防升级逐级 / 龙塔、大龙塔（守卫、吞噬者）/ 雷兽洞 + 雷兽升级 / 污染者丘 + 黑雾、瘟疫、吞噬 / 发育期驻防，兵力集结后推进",
+    "description": "参考 Myk Z v3.8 与 Unleaded Z v3.3：12农民先开分矿再起孵化池 / 14农民开气 / 小狗保底+提速 / 地刺塔与孢子塔按敌情加塔 / 升主巢 / 刺蛇巢 / 刺蛇+地刺主力 / 空军出现补龙塔与断肠 / 攻防升级逐级 / 龙塔、大龙塔（守卫、吞噬者）/ 雷兽洞 + 雷兽升级 / 污染者丘 + 黑雾、瘟疫、吞噬 / 发育期驻防，兵力集结后推进 / 满科技后转蝎子+狗+牛+拖把(地刺)主力：黑雾罩前线，瘟疫清人堆，吞噬小狗回能",
     "version": 2,
     "race": "Zerg",
     "evalEveryFrames": 12
@@ -275,6 +275,87 @@
           {
             "type": "priority",
             "children": [
+              {
+                "type": "if",
+                "cond": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Ultralisk_Cavern",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Defiler_Mound",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Hive",
+                      "value": 1,
+                      "includePending": false
+                    }
+                  ]
+                },
+                "then": [
+                  {
+                    "type": "priority",
+                    "children": [
+                      {
+                        "type": "trainUnit",
+                        "unit": "Zerg_Defiler",
+                        "count": {
+                          "weight": "tech",
+                          "min": 2,
+                          "max": 4
+                        },
+                        "when": {
+                          "type": "gasAtLeast",
+                          "value": 150
+                        }
+                      },
+                      {
+                        "type": "trainUnit",
+                        "unit": "Zerg_Ultralisk",
+                        "count": {
+                          "weight": "army",
+                          "min": 4,
+                          "max": 10
+                        },
+                        "when": {
+                          "type": "gasAtLeast",
+                          "value": 200
+                        }
+                      },
+                      {
+                        "type": "trainUnit",
+                        "unit": "Zerg_Lurker",
+                        "count": {
+                          "weight": "tech",
+                          "min": 5,
+                          "max": 12
+                        },
+                        "when": {
+                          "type": "hasTech",
+                          "tech": "Lurker_Aspect"
+                        }
+                      },
+                      {
+                        "type": "trainUnit",
+                        "unit": "Zerg_Zergling",
+                        "count": {
+                          "weight": "army",
+                          "min": 30,
+                          "max": 50
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
               {
                 "type": "trainUnit",
                 "unit": "Zerg_Defiler",
@@ -713,6 +794,87 @@
                     }
                   ]
                 }
+              },
+              {
+                "type": "if",
+                "cond": {
+                  "type": "all",
+                  "conds": [
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Ultralisk_Cavern",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Defiler_Mound",
+                      "value": 1,
+                      "includePending": false
+                    },
+                    {
+                      "type": "ownCountAtLeast",
+                      "unit": "Zerg_Hive",
+                      "value": 1,
+                      "includePending": false
+                    }
+                  ]
+                },
+                "then": [
+                  {
+                    "type": "priority",
+                    "children": [
+                      {
+                        "type": "trainUnit",
+                        "unit": "Zerg_Defiler",
+                        "count": {
+                          "weight": "tech",
+                          "min": 2,
+                          "max": 4
+                        },
+                        "when": {
+                          "type": "gasAtLeast",
+                          "value": 150
+                        }
+                      },
+                      {
+                        "type": "trainUnit",
+                        "unit": "Zerg_Ultralisk",
+                        "count": {
+                          "weight": "army",
+                          "min": 4,
+                          "max": 10
+                        },
+                        "when": {
+                          "type": "gasAtLeast",
+                          "value": 200
+                        }
+                      },
+                      {
+                        "type": "trainUnit",
+                        "unit": "Zerg_Lurker",
+                        "count": {
+                          "weight": "tech",
+                          "min": 5,
+                          "max": 12
+                        },
+                        "when": {
+                          "type": "hasTech",
+                          "tech": "Lurker_Aspect"
+                        }
+                      },
+                      {
+                        "type": "trainUnit",
+                        "unit": "Zerg_Zergling",
+                        "count": {
+                          "weight": "army",
+                          "min": 30,
+                          "max": 50
+                        }
+                      }
+                    ]
+                  }
+                ]
               },
               {
                 "type": "trainUnit",

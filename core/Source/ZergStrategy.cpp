@@ -667,19 +667,56 @@ void ZergStrategy::microDefilers(Runtime& rt)
       }
     }
 
-    // Dark Swarm over our own army when it fights enemy ground units.
-    if (energy >= 100 && near9 >= 3 && b.armyCenterValid)
+    // Dark Swarm on the front line (where our ground fighters meet the enemy), never stacked on a
+    // live swarm. Lurkers / Ultralisks / Zerglings fight from under it, immune to ranged fire.
+    if (energy >= 100 && near9 >= 3)
     {
-      int friends = 0;
-      for (auto& cu : b.combatUnits)
-        if (cu && cu->exists() && cu->getDistance(b.armyCenter) <= 6 * kTile) ++friends;
-      if (friends >= 4 && b.armyCenter.getDistance(dp) <= 9 * kTile &&
-          rt.allowAction(ApmPriority::Standard) &&
-          d->useTech(BWAPI::TechTypes::Dark_Swarm, b.armyCenter))
+      double ex = 0.0, ey = 0.0;
+      int en = 0;
+      for (size_t i = 0; i < foes.size(); ++i)
       {
-        rt.commitAction();
-        lastDefilerCastFrame_[id] = frame;
-        continue;
+        if (foes[i]->getDistance(dp) > 12 * kTile || foes[i]->isFlying()) continue;
+        ex += foes[i]->getPosition().x;
+        ey += foes[i]->getPosition().y;
+        ++en;
+      }
+      BWAPI::Position front = BWAPI::Positions::None;
+      if (en >= 3)
+      {
+        const BWAPI::Position ec(static_cast<int>(ex / en), static_cast<int>(ey / en));
+        double fx = 0.0, fy = 0.0;
+        int fn = 0;
+        for (auto& cu : b.combatUnits)
+        {
+          if (!cu || !cu->exists() || cu->isFlying()) continue;
+          const BWAPI::UnitType ct = cu->getType();
+          if (ct != BWAPI::UnitTypes::Zerg_Lurker && ct != BWAPI::UnitTypes::Zerg_Ultralisk &&
+              ct != BWAPI::UnitTypes::Zerg_Zergling && ct != BWAPI::UnitTypes::Zerg_Hydralisk)
+            continue;
+          if (cu->getDistance(ec) > 8 * kTile) continue;
+          fx += cu->getPosition().x;
+          fy += cu->getPosition().y;
+          ++fn;
+        }
+        if (fn >= 4) front = BWAPI::Position(static_cast<int>(fx / fn), static_cast<int>(fy / fn));
+      }
+      if (front.isValid() && front.getDistance(dp) <= 12 * kTile)
+      {
+        bool covered = false;
+        for (auto& su : BWAPI::Broodwar->getAllUnits())
+          if (su && su->exists() && su->getType() == BWAPI::UnitTypes::Spell_Dark_Swarm &&
+              su->getDistance(front) <= 3 * kTile)
+          {
+            covered = true;
+            break;
+          }
+        if (!covered && rt.allowAction(ApmPriority::Standard) &&
+            d->useTech(BWAPI::TechTypes::Dark_Swarm, front))
+        {
+          rt.commitAction();
+          lastDefilerCastFrame_[id] = frame;
+          continue;
+        }
       }
     }
 
